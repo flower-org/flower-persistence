@@ -134,8 +134,8 @@ Resuming a checkpoint replays exactly what a live run would do next. The engine 
 the given state, EventProfile states, step, Transition and FlowId (see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md), "Resuming a Flow from
 an Event boundary"). The persistence layer then:
 
-1. Deserializes Flow state and EventProfile states. EventProfiles without `@Persist` fields get fresh
-   instances (the engine does that for EventProfile states not given).
+1. Deserializes Flow state and EventProfile states. EventProfiles that aren't `@Persistent`, or have no
+   `@Persist` fields, get fresh instances (the engine does that for EventProfile states not given).
 2. Calls `resume` with `FlowResume.after(checkpoint.at().eventType(), state)`, the restored `FlowId`, `step`,
    and for checkpoints with a Transition, the Transition to `nextStep` (or terminal) with the remaining delay
    `max(0, executeAt - now)`.
@@ -202,7 +202,7 @@ of it throws `FlowPersistenceException` without writing.
 
 Validated by the persistence layer for `@Persistent` Flow types (see [Annotations](#annotations)):
 
-- the annotation rules below hold for the Flow type and every EventProfile attached to it;
+- the annotation rules below hold for the Flow type and every `@Persistent` EventProfile attached to it;
 - no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart;
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
@@ -226,23 +226,23 @@ class OrderFlow {
   @State @Nullable QuoteCache cache;                                // not saved
 }
 
-@EventProfileContainer(name = "Metrics")
-@Persistent                                                         // no @Persist fields: fresh on resume
-class Metrics { ... }
+@EventProfileContainer(name = "Metrics")                             // not @Persistent: not saved,
+class Metrics { ... }                                                // fresh on resume
 ```
 
 - **`@Persistent(int version = 1, serializer = JsonStateSerializer.class)`** (`com.flower.persistence.anno`)
-  on a Flow or EventProfile type, `@Inherited`. Without it the type can't be persisted, and persisting it
-  throws. Every EventProfile attached to a `@Persistent` Flow (via `@EventProfiles` or as a default profile)
-  must be `@Persistent` too, even if it saves nothing. `serializer` is the type's `StateSerializer`, see
-  [Serialization](#serialization).
+  on a Flow or EventProfile type, `@Inherited`. A Flow without it can't be persisted, and persisting it
+  throws. EventProfiles are optional: one without it (e.g. a metrics profile, or a profile from a library)
+  isn't saved, and gets fresh state on resume; `@Persistent` is needed only to save its `@Persist` fields.
+  `serializer` is the type's `StateSerializer`, see [Serialization](#serialization).
 - **`@Persist(serializer = ...)`** on a `@State` field: the field is saved, with the given `FieldSerializer`
-  (default: `JsonFieldSerializer`). `@Persist` on a field without `@State` is an error.
+  (default: `JsonFieldSerializer`). `@Persist` on a field without `@State`, or in a type without
+  `@Persistent`, is an error.
 - **Fields without `@Persist` are not saved.** After resume they hold whatever the type's no-arg
   constructor sets, so they must be `@Nullable`, primitive, or initialized on creation (e.g. a
   `final Runtime runtime = new Runtime();` holder of runtime state, restored with `@Resumed`, see
-  [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile without
-  `@Persist` fields is simply re-created on resume.
+  [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
+  `@Persistent`, or has no `@Persist` fields, is simply re-created on resume.
 - **No-arg constructor.** The layer creates state objects itself and sets the saved fields by reflection,
   so `@Persistent` types need a no-arg constructor (it may be private). EventProfiles already need one.
 - **Record keys:** `@FlowType(name)` / `@EventProfileContainer(name)` for types, `@State(name)` for fields,

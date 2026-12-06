@@ -16,8 +16,10 @@ import java.lang.annotation.Target;
  * they hold the value set by the type's no-arg constructor, so they must be {@code @Nullable}, primitive, or
  * initialized on creation (e.g. {@code final Runtime runtime = new Runtime();}, a holder of runtime state
  * restored with {@code @Resumed}).
- * Every EventProfile attached to a persistent Flow must be {@code @Persistent} as well, even if it saves no
- * fields.
+ *
+ * <p>Required on a persisted Flow type. Optional on EventProfiles: an EventProfile without it (e.g. a metrics
+ * profile, or one from a library) isn't saved, and gets fresh state on resume. {@link Persist} fields in a type
+ * without it are an error.
  *
  * <p>Persistent types need a no-arg constructor (it may be private): the persistence layer creates the
  * instance and sets the saved fields by reflection.

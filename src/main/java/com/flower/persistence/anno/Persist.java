@@ -11,7 +11,7 @@ import java.lang.annotation.Target;
 /**
  * Marks a {@code @State} field of a {@link Persistent} type as saved. Fields without it aren't saved.
  *
- * <p>Allowed only on non-static {@code @State} fields.
+ * <p>Allowed only on non-static {@code @State} fields of a {@link Persistent} type.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
