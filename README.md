@@ -6,4 +6,4 @@ their default JSON implementations).
 
 Depends on `flower`; the `flower` core never references this module.
 
-Design: [flower/docs/persistence.md](https://github.com/flower-org/flower/blob/master/docs/persistence.md).
+Design: [docs/persistence.md](docs/persistence.md).

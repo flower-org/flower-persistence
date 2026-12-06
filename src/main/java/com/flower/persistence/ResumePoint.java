@@ -13,7 +13,7 @@ import com.flower.anno.event.EventType;
  * the Flow state, and can't be saved in general. A Flow that stops there resumes from its previous save, and
  * runs the Step again.
  *
- * <p>See flower/docs/persistence.md, "Resume points".
+ * <p>See flower-persistence/docs/persistence.md, "Resume points".
  */
 public enum ResumePoint {
   /**
