@@ -10,7 +10,7 @@ import javax.annotation.Nullable;
 
 /**
  * A saved Flow: its state, the {@link Checkpoint} it was saved at, and the states of its EventProfiles.
- * Saved at {@link Checkpoint#FINISHED} / {@link Checkpoint#FAILED}, it's the Flow's final record.
+ * Saved at {@link Checkpoint#AFTER_FLOW} / {@link Checkpoint#FLOW_EXCEPTION}, it's the Flow's final record.
  *
  * <p>Ownership and other store bookkeeping are not part of it.
  */
@@ -47,95 +47,92 @@ public final class FlowCheckpoint {
   }
 
   /**
-   * Saved after {@code BEFORE_FLOW}: the Flow has started.
+   * Saved at {@link Checkpoint#BEFORE_FLOW}: the Flow has started.
    *
    * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
    * @param flowState the Flow's state
    * @param eventProfileStates serialized EventProfile states by EventProfile name
    * @return checkpoint
    */
-  public static FlowCheckpoint created(
+  public static FlowCheckpoint beforeFlow(
       String flowId, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
-    return new FlowCheckpoint(flowId, Checkpoint.CREATED, null, null, null, null, flowState, eventProfileStates);
+    return new FlowCheckpoint(
+        flowId, Checkpoint.BEFORE_FLOW, null, null, null, null, flowState, eventProfileStates);
   }
 
   /**
-   * Saved after {@code BEFORE_STEP_ITERATION}: an iteration of {@code step} is about to run.
+   * Saved at a checkpoint that holds only the Step: {@link Checkpoint#BEFORE_STEP},
+   * {@link Checkpoint#BEFORE_STEP_ITERATION} or {@link Checkpoint#BEFORE_EXEC}.
    *
+   * @param at the checkpoint
    * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
-   * @param step the Step about to run
+   * @param step the current Step
    * @param flowState the Flow's state
    * @param eventProfileStates serialized EventProfile states by EventProfile name
    * @return checkpoint
+   * @throws IllegalArgumentException if {@code at} isn't one of the above
    */
-  public static FlowCheckpoint beforeStep(
-      String flowId, String step, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
+  public static FlowCheckpoint atStep(
+      Checkpoint at, String flowId, String step, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
+    if (!at.hasStep() || at.hasTransition()) {
+      throw new IllegalArgumentException("Checkpoint " + at + " doesn't hold just a Step");
+    }
     return new FlowCheckpoint(
-        flowId, Checkpoint.BEFORE_STEP, Objects.requireNonNull(step), null, null, null, flowState,
-        eventProfileStates);
+        flowId, at, Objects.requireNonNull(step), null, null, null, flowState, eventProfileStates);
   }
 
   /**
-   * Saved after {@code AFTER_STEP_ITERATION}: an iteration of {@code step} is done, and its Transition to
-   * {@code nextStep} is decided. {@code nextStep} may be {@code step} itself.
+   * Saved at a checkpoint that holds the Step and its decided Transition: {@link Checkpoint#AFTER_TRANSIT},
+   * {@link Checkpoint#AFTER_STEP_ITERATION} or {@link Checkpoint#AFTER_STEP}. The Transition's delay hasn't
+   * started yet at any of them.
    *
+   * @param at the checkpoint
    * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
-   * @param step the Step whose iteration is done
-   * @param nextStep the next Step
+   * @param step the current Step
+   * @param nextStep the Transition's next Step, which may be {@code step} itself (except at
+   *     {@code AFTER_STEP}, which fires only when the Flow leaves the Step); null for a terminal Transition
    * @param executeAt when the Transition's delay ends; null - no delay
    * @param flowState the Flow's state
    * @param eventProfileStates serialized EventProfile states by EventProfile name
    * @return checkpoint
+   * @throws IllegalArgumentException if {@code at} isn't one of the above, or is {@code AFTER_STEP} and
+   *     {@code nextStep} is {@code step}
    */
-  public static FlowCheckpoint afterStep(
+  public static FlowCheckpoint withTransition(
+      Checkpoint at,
       String flowId,
       String step,
-      String nextStep,
+      @Nullable String nextStep,
       @Nullable Instant executeAt,
       StateRecord flowState,
       Map<String, byte[]> eventProfileStates) {
+    if (!at.hasTransition()) {
+      throw new IllegalArgumentException("Checkpoint " + at + " doesn't hold a Transition");
+    }
+    if (at == Checkpoint.AFTER_STEP && step.equals(nextStep)) {
+      throw new IllegalArgumentException(
+          "Checkpoint " + at + " needs a Transition that leaves Step [" + step + "]");
+    }
     return new FlowCheckpoint(
-        flowId, Checkpoint.AFTER_STEP, Objects.requireNonNull(step), Objects.requireNonNull(nextStep),
-        executeAt, null, flowState, eventProfileStates);
+        flowId, at, Objects.requireNonNull(step), nextStep, executeAt, null, flowState, eventProfileStates);
   }
 
   /**
-   * Saved after {@code AFTER_STEP_ITERATION} of the last Step: its Transition is terminal, and the Flow
-   * finishes once the Transition's delay ends.
-   *
-   * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
-   * @param step the last Step, whose iteration is done
-   * @param executeAt when the Transition's delay ends; null - no delay
-   * @param flowState the Flow's state
-   * @param eventProfileStates serialized EventProfile states by EventProfile name
-   * @return checkpoint
-   */
-  public static FlowCheckpoint afterLastStep(
-      String flowId,
-      String step,
-      @Nullable Instant executeAt,
-      StateRecord flowState,
-      Map<String, byte[]> eventProfileStates) {
-    return new FlowCheckpoint(
-        flowId, Checkpoint.AFTER_STEP, Objects.requireNonNull(step), null, executeAt, null, flowState,
-        eventProfileStates);
-  }
-
-  /**
-   * Saved after {@code AFTER_FLOW}: the Flow has finished. Final.
+   * Saved at {@link Checkpoint#AFTER_FLOW}: the Flow has finished. Final.
    *
    * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
    * @param flowState the Flow's final state
    * @param eventProfileStates serialized EventProfile states by EventProfile name
    * @return checkpoint
    */
-  public static FlowCheckpoint finished(
+  public static FlowCheckpoint afterFlow(
       String flowId, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
-    return new FlowCheckpoint(flowId, Checkpoint.FINISHED, null, null, null, null, flowState, eventProfileStates);
+    return new FlowCheckpoint(
+        flowId, Checkpoint.AFTER_FLOW, null, null, null, null, flowState, eventProfileStates);
   }
 
   /**
-   * Saved after {@code FLOW_EXCEPTION}: the Flow has failed. Final.
+   * Saved at {@link Checkpoint#FLOW_EXCEPTION}: the Flow has failed. Final.
    *
    * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
    * @param error the Flow's exception, as text
@@ -143,10 +140,10 @@ public final class FlowCheckpoint {
    * @param eventProfileStates serialized EventProfile states by EventProfile name
    * @return checkpoint
    */
-  public static FlowCheckpoint failed(
+  public static FlowCheckpoint flowException(
       String flowId, String error, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
     return new FlowCheckpoint(
-        flowId, Checkpoint.FAILED, null, null, null, Objects.requireNonNull(error), flowState,
+        flowId, Checkpoint.FLOW_EXCEPTION, null, null, null, Objects.requireNonNull(error), flowState,
         eventProfileStates);
   }
 
@@ -159,44 +156,45 @@ public final class FlowCheckpoint {
     return at;
   }
 
-  /**
-   * The Step of the point: the Step about to run at {@link Checkpoint#BEFORE_STEP}, the Step whose iteration
-   * is done at {@link Checkpoint#AFTER_STEP}. Null otherwise.
-   */
+  /** The current Step, at checkpoints that hold it ({@link Checkpoint#hasStep()}). Null otherwise. */
   @Nullable
   public String step() {
     return step;
   }
 
   /**
-   * {@link Checkpoint#AFTER_STEP} only: the next Step, which may be {@link #step} itself; null for a
-   * terminal Transition.
+   * At checkpoints that hold a Transition ({@link Checkpoint#hasTransition()}): the next Step, which may be
+   * {@link #step} itself; null for a terminal Transition. Null otherwise.
    */
   @Nullable
   public String nextStep() {
     return nextStep;
   }
 
-  /** True if saved after the last Step's iteration: its Transition is terminal, the Flow finishes. */
+  /** True if the checkpoint holds a terminal Transition: the Flow finishes once its delay ends. */
   public boolean isTerminal() {
-    return at == Checkpoint.AFTER_STEP && nextStep == null;
+    return at.hasTransition() && nextStep == null;
   }
 
   /**
-   * {@link Checkpoint#AFTER_STEP} only: true if the Flow leaves {@link #step} (to a different Step, or
-   * terminal), so {@code AFTER_STEP} fires on resume.
+   * True if the checkpoint holds a Transition that leaves {@link #step}: to a different Step, or terminal.
+   * Resuming from {@link Checkpoint#AFTER_TRANSIT} or {@link Checkpoint#AFTER_STEP_ITERATION} then fires
+   * {@code AFTER_STEP}; at {@link Checkpoint#AFTER_STEP} it has already fired.
    */
   public boolean leavesStep() {
-    return at == Checkpoint.AFTER_STEP && !Objects.equals(step, nextStep);
+    return at.hasTransition() && !Objects.equals(step, nextStep);
   }
 
-  /** {@link Checkpoint#AFTER_STEP} only: when the Transition's delay ends, null - no delay. */
+  /**
+   * At checkpoints that hold a Transition: when the Transition's delay ends; null - no delay, or no
+   * Transition.
+   */
   @Nullable
   public Instant executeAt() {
     return executeAt;
   }
 
-  /** {@link Checkpoint#FAILED} only: the Flow's exception, as text. */
+  /** {@link Checkpoint#FLOW_EXCEPTION} only: the Flow's exception, as text. */
   @Nullable
   public String error() {
     return error;

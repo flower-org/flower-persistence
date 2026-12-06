@@ -30,66 +30,81 @@ JSON serializers and `FlowPersistenceException`. Not yet: saving, stores, owners
 
 ### Checkpoints
 
-A Flow is saved at checkpoints, defined by `com.flower.persistence.Checkpoint`; all but the final ones
-(`FINISHED`, `FAILED`) can be resumed from. **Each checkpoint is anchored to an Event**
-(`Checkpoint.eventType()`), and the Flow is saved once that Event is fully done:
-all its blocking Event Functions, of all EventProfiles, have completed. Resuming continues with what
-follows that Event in the Flow lifecycle (see [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)), so the Event itself never fires
-again.
+A Flow is saved at checkpoints, defined by `com.flower.persistence.Checkpoint`. **Each checkpoint follows
+an Event, and mirrors `EventType`**: same names, `Checkpoint.eventType()` / `Checkpoint.of(EventType)`, except
+`AFTER_EXEC` and `BEFORE_TRANSIT` (see below). The Flow is saved once that Event is fully done: all its
+blocking Event Functions, of all EventProfiles, have completed. Resuming continues with what follows that
+Event in the Flow lifecycle (see [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)),
+so the Event itself never fires again. All but the final checkpoints (`AFTER_FLOW`, `FLOW_EXCEPTION`) can be
+resumed from.
 
-Note that the `BEFORE_STEP` / `AFTER_STEP` checkpoints follow the `BEFORE_STEP_ITERATION` /
-`AFTER_STEP_ITERATION` Events, not the `BEFORE_STEP` / `AFTER_STEP` Events: they're reached for every Step
-iteration. Below, "Saved after" and "Resume continues with" list Events.
+Besides the Flow's state, a checkpoint holds what resuming from it needs, which is what `FlowResume` needs
+after that Event:
 
-| `Checkpoint` | Saved after | Data, besides the [common fields](#checkpoint-data) | Resume continues with |
-|---|---|---|---|
-| `CREATED` | `BEFORE_FLOW` | - | `BEFORE_STEP` of the first Step → … |
-| `BEFORE_STEP` | `BEFORE_STEP_ITERATION` | `step`: the Step about to run | `BEFORE_EXEC`, then the Step Function (or Simple Step Function) of `step` |
-| `AFTER_STEP` | `AFTER_STEP_ITERATION` | `step`: the Step whose iteration is done; `nextStep`: the next Step, possibly `step` itself, null for a terminal Transition; `executeAt` | [`AFTER_STEP` of `step`] → the remaining delay → `BEFORE_STEP` of a different `nextStep` / `BEFORE_STEP_ITERATION` of the same Step / `AFTER_FLOW` if terminal |
-| `FINISHED` | `AFTER_FLOW` | - (the Flow's final state) | nothing: the Flow has finished |
-| `FAILED` | `FLOW_EXCEPTION` | `error` | nothing: the Flow has failed |
+| `Checkpoint` | Data, besides the [common fields](#checkpoint-data) | Resume continues with |
+|---|---|---|
+| `BEFORE_FLOW` | - | `BEFORE_STEP` of the first Step → … |
+| `BEFORE_STEP` | `step`: the Step just entered | `BEFORE_STEP_ITERATION` |
+| `BEFORE_STEP_ITERATION` | `step`: the Step about to run | `BEFORE_EXEC` |
+| `BEFORE_EXEC` | `step` | the Step Function (or Simple Step Function) of `step` |
+| `AFTER_TRANSIT` | `step`, and the decided Transition: `nextStep` (possibly `step` itself, null if terminal), `executeAt` | `AFTER_STEP_ITERATION` → … |
+| `AFTER_STEP_ITERATION` | as `AFTER_TRANSIT` | [`AFTER_STEP` of `step`] → the remaining delay → `BEFORE_STEP` of a different `nextStep` / `BEFORE_STEP_ITERATION` of the same Step / `AFTER_FLOW` if terminal |
+| `AFTER_STEP` | as `AFTER_TRANSIT`, but `nextStep` is never `step`: the Flow leaves the Step | the remaining delay → `BEFORE_STEP` of `nextStep` / `AFTER_FLOW` if terminal |
+| `AFTER_FLOW` | - (the Flow's final state) | nothing: the Flow has finished |
+| `FLOW_EXCEPTION` | `error` | nothing: the Flow has failed |
 
 ```
-BEFORE_FLOW            [CREATED]
-BEFORE_STEP
-BEFORE_STEP_ITERATION  [BEFORE_STEP]  <----------------+
-BEFORE_EXEC                                            |
+BEFORE_FLOW            [BEFORE_FLOW]
+BEFORE_STEP            [BEFORE_STEP]
+BEFORE_STEP_ITERATION  [BEFORE_STEP_ITERATION]  <------+
+BEFORE_EXEC            [BEFORE_EXEC]                   |
   -- Step Function --                                  |
-AFTER_EXEC                                             |  same Step again
-BEFORE_TRANSIT                                         |  (after the delay)
+AFTER_EXEC             (no checkpoint)                 |  same Step again
+BEFORE_TRANSIT         (no checkpoint)                 |  (after the delay)
   -- Transit Function --                               |
-AFTER_TRANSIT                                          |
-AFTER_STEP_ITERATION   [AFTER_STEP]   -----------------+
-AFTER_STEP             (leaving the Step: a different Step, or terminal)
+AFTER_TRANSIT          [AFTER_TRANSIT]                 |
+AFTER_STEP_ITERATION   [AFTER_STEP_ITERATION]  --------+
+AFTER_STEP             [AFTER_STEP]   (leaving the Step: a different Step, or terminal)
   -- delay --
-BEFORE_STEP of the next Step ...  /  AFTER_FLOW [FINISHED]
+BEFORE_STEP of the next Step ...  /  AFTER_FLOW [AFTER_FLOW]
 
-FLOW_EXCEPTION         [FAILED]   (anywhere)
+FLOW_EXCEPTION         [FLOW_EXCEPTION]   (anywhere)
 ```
 
 Notes:
 
-- **Nothing is saved between a Step Function and its Transit Function.** The Transit Function may need the
-  Step's return value (`@InRet`) or exception (`@InRetOrException`), which isn't part of the Flow state and
-  can't be saved in general. A Flow that stops there resumes from its previous save and runs the Step again.
-- **Both Step points are reached for every iteration**, including a Step that transitions to itself.
-- **Resuming at `AFTER_STEP` may fire the `AFTER_STEP` Event**: it follows `AFTER_STEP_ITERATION`, and the
-  `AFTER_STEP` Event (which fires before the Transition delay, see [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)) comes after it
-  when the Flow leaves the Step. That's why the checkpoint holds both `step` (for the `AFTER_STEP` Event's
-  `@StepInfo`) and `nextStep`; `FlowCheckpoint.leavesStep()` tells whether the Event fires.
-- **`FINISHED` and `FAILED` are final**: they are the Flow's final record (its outcome, for `@FlowRepo`
-  lookups and parents waiting on child Flows), not something to resume. Final records are removed by a TTL
-  cleanup.
+- **No checkpoint between a Step Function and its Transit Function** (`AFTER_EXEC`, `BEFORE_TRANSIT`).
+  Resuming there needs the Step's return value (`@InRet`) or the exception a Transit Function catches
+  (`@InRetOrException`), which aren't part of the Flow state, and the rules for persisting them are
+  intentionally not declared. A Flow that stops there resumes from its previous save and runs the Step again.
+  (A Simple Step would only need its Transition there, but `AFTER_TRANSIT` follows right after, so nothing
+  is lost.)
+- **The iteration checkpoints are reached for every iteration**, including a Step that transitions to
+  itself; `BEFORE_STEP` / `AFTER_STEP` only when the Flow enters / leaves a Step.
+- **The Transition's delay hasn't started** at `AFTER_TRANSIT`, `AFTER_STEP_ITERATION` and `AFTER_STEP`:
+  `AFTER_STEP` fires before the delay (see
+  [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)). So these hold `executeAt`,
+  and resume waits for what's left of it.
+- **Resuming before `AFTER_STEP` may fire it**: from `AFTER_TRANSIT` or `AFTER_STEP_ITERATION`, the
+  `AFTER_STEP` Event fires if the Transition leaves the Step; `FlowCheckpoint.leavesStep()` tells whether
+  it does. That's why these checkpoints hold `step` (for the Event's `@StepInfo`) as well as `nextStep`.
+- **`AFTER_FLOW` and `FLOW_EXCEPTION` are final**: they are the Flow's final record (its outcome, for
+  `@FlowRepo` lookups and parents waiting on child Flows), not something to resume. Final records are removed
+  by a TTL cleanup.
 - A Flow that stops before `BEFORE_FLOW` is done hasn't been saved, and is lost.
 
 #### Which checkpoints are saved
 
+Any checkpoint can be saved; which ones are is the persistence layer's policy. A save closer to the next
+side effect means less work repeated on resume, at the cost of one more write. Default:
+
 | `Checkpoint` | Saved | Why |
 |---|---|---|
-| `CREATED` | always | the Flow survives a crash before its first Step completes |
-| `AFTER_STEP` | always | the main save: the iteration's outcome and the decided Transition, before the delay |
-| `BEFORE_STEP` | per policy | records that the delay is over |
-| `FINISHED`, `FAILED` | always | final records |
+| `BEFORE_FLOW` | always | the Flow survives a crash before its first Step completes |
+| `AFTER_STEP_ITERATION` | always | the main save: the iteration's outcome and the decided Transition, before the delay |
+| `BEFORE_STEP_ITERATION` | per policy | records that the delay is over |
+| `BEFORE_STEP`, `BEFORE_EXEC`, `AFTER_TRANSIT`, `AFTER_STEP` | per policy, off by default | close to a neighbouring default save; saving them only spares re-running the Event Functions in between |
+| `AFTER_FLOW`, `FLOW_EXCEPTION` | always | final records |
 
 #### Checkpoint data
 
@@ -100,10 +115,10 @@ A checkpoint stores:
 | `flowId`, `parentFlowId` | `FlowerId` (`FlowerIdSerializer` already round-trips it) |
 | `flowTypeName` | `@FlowType(name)` |
 | `at` | `Checkpoint` |
-| `step` | `BEFORE_STEP`: the Step about to run; `AFTER_STEP`: the Step whose iteration is done |
-| `nextStep` | `AFTER_STEP` only: the next Step, possibly `step` itself; null for a terminal Transition |
-| `executeAt` | `AFTER_STEP` only: save time + `InternalTransition.getDelay()`, null - immediately |
-| `error` | `FAILED` only: the Flow's exception as text |
+| `step` | Step-level checkpoints (`Checkpoint.hasStep()`): the current Step |
+| `nextStep` | checkpoints with a Transition (`Checkpoint.hasTransition()`): the next Step, possibly `step` itself (not at `AFTER_STEP`); null for a terminal Transition |
+| `executeAt` | checkpoints with a Transition: save time + `InternalTransition.getDelay()`, null - immediately |
+| `error` | `FLOW_EXCEPTION` only: the Flow's exception as text |
 | `flowState` | Flow state: its `@Persist` fields, each serialized with its `FieldSerializer` |
 | `eventProfileStates` | `Map<EventProfileName, fields>` for all EventProfiles with `@Persist` fields |
 | `version` | store bookkeeping: save sequence number, +1 on every write |
@@ -121,7 +136,8 @@ an Event boundary"). The persistence layer then:
 1. Deserializes Flow state and EventProfile states. EventProfiles without `@Persist` fields get fresh
    instances (the engine does that for EventProfile states not given).
 2. Calls `resume` with `FlowResume.after(checkpoint.at().eventType(), state)`, the restored `FlowId`, `step`,
-   and for `AFTER_STEP` the Transition to `nextStep` with the remaining delay `max(0, executeAt - now)`.
+   and for checkpoints with a Transition, the Transition to `nextStep` (or terminal) with the remaining delay
+   `max(0, executeAt - now)`.
 3. Possibly fires a `FLOW_RESUMED` Event first, so profiles can re-create transient resources. Not in the
    engine yet: `resume` is a pure continuation. Instead, a resumed Flow has its `@Resumed` flag
    (`ResumedPrm`) set: its Step and Transit Functions re-create runtime state with `restore(...)`, which
@@ -143,10 +159,10 @@ any external side effects. So:
 
 - A Step exception caught by a Transit Function (`@InRetOrException`) is a normal Transition, and is
   checkpointed as usual.
-- A Flow failure is checkpointed as final `FAILED`; it's not retried by other executors.
+- A Flow failure is checkpointed as final `FLOW_EXCEPTION`; it's not retried by other executors.
 - **A failed save is not a Flow failure**, including a write rejected because another executor owns the
   Flow (see [Fencing](#fencing)). It fails the Flow locally with `FlowPersistenceException`, but isn't saved
-  as `FAILED`: the Flow continues from its last record. See [Failed saves](#failed-saves).
+  at `FLOW_EXCEPTION`: the Flow continues from its last record. See [Failed saves](#failed-saves).
 
 ### Failed saves
 
@@ -161,10 +177,10 @@ it, here after a restart or on another executor. This holds for a failed save at
 
 | Failed save | The store keeps | Resume |
 |---|---|---|
-| `CREATED` | nothing | nothing to resume: the Flow was never persisted, and the caller sees its future fail |
-| `BEFORE_STEP`, `AFTER_STEP` | the previous record | from it, repeating the work since then |
-| `FINISHED` | the last `AFTER_STEP` record, with a terminal Transition | runs `AFTER_STEP` (if the Flow left the Step there) and `AFTER_FLOW` again, then saves `FINISHED` |
-| `FAILED` | the previous record | from it: the Flow re-runs the work since then, like any at-least-once retry, and most likely fails again |
+| `BEFORE_FLOW` | nothing | nothing to resume: the Flow was never persisted, and the caller sees its future fail |
+| any Step-level checkpoint | the previous record | from it, repeating the work since then |
+| `AFTER_FLOW` | the last record, e.g. `AFTER_STEP_ITERATION` with a terminal Transition | runs what follows it again (e.g. `AFTER_STEP`, the rest of the delay, `AFTER_FLOW`), then saves `AFTER_FLOW` |
+| `FLOW_EXCEPTION` | the previous record | from it: the Flow re-runs the work since then, like any at-least-once retry, and most likely fails again |
 
 `FLOW_EXCEPTION` Event Functions tell the two cases apart with
 `FlowPersistenceException.isCause(flowException)`, which also checks causes and suppressed exceptions:
@@ -173,9 +189,9 @@ it, here after a restart or on another executor. This holds for a failed save at
   released either way, and the executor that resumes the Flow re-creates its own (see `@Resumed`);
 - **business compensation** (e.g. cancelling orders) **and outcome reporting** ("Flow failed" alerts,
   failure metrics) are skipped: the Flow continues elsewhere;
-- **the persistence layer doesn't save `FAILED`.** A `FAILED` record would end a Flow that's fine. The store
-  error may be transient, so that save could succeed, and versions don't prevent it: the failed save didn't
-  advance the version.
+- **the persistence layer doesn't save `FLOW_EXCEPTION`.** A `FLOW_EXCEPTION` record would end a Flow that's
+  fine. The store error may be transient, so that save could succeed, and versions don't prevent it: the
+  failed save didn't advance the version.
 
 As a guard that doesn't depend on how the exception is wrapped, once a save fails the persistence layer
 marks the Flow as not savable on this executor, in memory, until its `FlowFuture` completes: any later save
@@ -253,7 +269,7 @@ added in a later version), which keeps its constructor value.
 since time passes while a checkpoint is stored), `error`, the Flow's `StateRecord`, and the EventProfile states by
 EventProfile name. Each EventProfile state is serialized by **that EventProfile's** `StateSerializer`
 first, and embedded in the checkpoint as bytes. It's created with a factory per `Checkpoint`
-(`created`, `beforeStep`, `afterStep`, `afterLastStep`, `finished`, `failed`). Ownership and
+(`beforeFlow`, `atStep`, `withTransition`, `afterFlow`, `flowException`). Ownership and
 other store bookkeeping are not part of it.
 
 `JsonStateSerializer` keeps states and checkpoints readable: bytes that are JSON (fields, EventProfile
@@ -261,7 +277,7 @@ states) are embedded as JSON, other bytes are stored as base64. JSON is embedded
 reproduces the exact bytes, so deserializing always returns the original bytes:
 
 ```json
-{"flowId":"...","at":"AFTER_STEP","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
+{"flowId":"...","at":"AFTER_STEP_ITERATION","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
  "executeAt":"2026-12-01T10:15:30Z",
  "flowState":{"type":"OrderFlow","version":1,"fields":{
    "symbol":{"json":"BTC-USDT"},
@@ -353,7 +369,7 @@ public interface FlowStore {
   CompletableFuture<Boolean> evict(String executorId, long epoch, String evictedBy);
 
   // ---- Flows ----
-  /** Inserts the Flow's first checkpoint (`CREATED`), owned by the caller. Fails if the FlowId exists. */
+  /** Inserts the Flow's first checkpoint (`BEFORE_FLOW`), owned by the caller. Fails if the FlowId exists. */
   CompletableFuture<Void> create(FlowRecord record);
 
   /** Conditional write: succeeds only if owner == (executorId, epoch) and version == expectedVersion. */

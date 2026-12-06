@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import javax.annotation.Nullable;
 
 /**
@@ -34,7 +35,7 @@ import javax.annotation.Nullable;
  * <p>Checkpoint, with EventProfile states embedded the same way as fields:
  *
  * <pre>{@code
- * {"flowId":"...","at":"AFTER_STEP","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
+ * {"flowId":"...","at":"AFTER_STEP_ITERATION","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
  *  "executeAt":"2026-12-01T10:15:30Z",
  *  "flowState":{"type":"OrderFlow","version":1,"fields":{...}},
  *  "eventProfileStates":{"Metrics":{"json":{"type":"Metrics","version":1,"fields":{...}}}}}
@@ -157,37 +158,39 @@ public class JsonStateSerializer implements StateSerializer {
       throw new IllegalArgumentException(what + " has unknown [" + AT + "]: " + atName, e);
     }
 
-    switch (at) {
-      case CREATED:
-        rejectPresent(what, at, STEP, step);
-        rejectPresent(what, at, NEXT_STEP, nextStep);
-        rejectPresent(what, at, EXECUTE_AT, executeAtText);
-        rejectPresent(what, at, ERROR, error);
-        return FlowCheckpoint.created(flowId, flowState, profileStates);
-      case BEFORE_STEP:
-        rejectPresent(what, at, NEXT_STEP, nextStep);
-        rejectPresent(what, at, EXECUTE_AT, executeAtText);
-        rejectPresent(what, at, ERROR, error);
-        return FlowCheckpoint.beforeStep(flowId, require(what, at, STEP, step), flowState, profileStates);
-      case AFTER_STEP:
-        rejectPresent(what, at, ERROR, error);
-        String finishedStep = require(what, at, STEP, step);
-        return nextStep == null
-            ? FlowCheckpoint.afterLastStep(flowId, finishedStep, executeAt, flowState, profileStates)
-            : FlowCheckpoint.afterStep(flowId, finishedStep, nextStep, executeAt, flowState, profileStates);
-      case FINISHED:
-        rejectPresent(what, at, STEP, step);
-        rejectPresent(what, at, NEXT_STEP, nextStep);
-        rejectPresent(what, at, EXECUTE_AT, executeAtText);
-        rejectPresent(what, at, ERROR, error);
-        return FlowCheckpoint.finished(flowId, flowState, profileStates);
-      case FAILED:
-        rejectPresent(what, at, STEP, step);
-        rejectPresent(what, at, NEXT_STEP, nextStep);
-        rejectPresent(what, at, EXECUTE_AT, executeAtText);
-        return FlowCheckpoint.failed(flowId, require(what, at, ERROR, error), flowState, profileStates);
+    if (at.hasStep()) {
+      require(what, at, STEP, step);
+    } else {
+      rejectPresent(what, at, STEP, step);
     }
-    throw new AssertionError("Unhandled checkpoint: " + at);
+    if (!at.hasTransition()) {
+      rejectPresent(what, at, NEXT_STEP, nextStep);
+      rejectPresent(what, at, EXECUTE_AT, executeAtText);
+    }
+    if (at == Checkpoint.FLOW_EXCEPTION) {
+      require(what, at, ERROR, error);
+    } else {
+      rejectPresent(what, at, ERROR, error);
+    }
+
+    try {
+      switch (at) {
+        case BEFORE_FLOW:
+          return FlowCheckpoint.beforeFlow(flowId, flowState, profileStates);
+        case AFTER_FLOW:
+          return FlowCheckpoint.afterFlow(flowId, flowState, profileStates);
+        case FLOW_EXCEPTION:
+          return FlowCheckpoint.flowException(flowId, Objects.requireNonNull(error), flowState, profileStates);
+        default:
+          String currentStep = Objects.requireNonNull(step);
+          return at.hasTransition()
+              ? FlowCheckpoint.withTransition(
+                  at, flowId, currentStep, nextStep, executeAt, flowState, profileStates)
+              : FlowCheckpoint.atStep(at, flowId, currentStep, flowState, profileStates);
+      }
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(what + " is invalid: " + e.getMessage(), e);
+    }
   }
 
   // ---------------- Helpers ----------------

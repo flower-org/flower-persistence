@@ -21,7 +21,7 @@ import javax.annotation.Nullable;
  *   <li>local cleanup (connections, subscriptions, caches) runs as usual;
  *   <li>business compensation (e.g. cancelling orders) and outcome reporting ("Flow failed" alerts, failure
  *       metrics) are skipped: the Flow continues elsewhere;
- *   <li>the persistence layer doesn't save the Flow as {@link Checkpoint#FAILED}.
+ *   <li>the persistence layer doesn't save the Flow at {@link Checkpoint#FLOW_EXCEPTION}.
  * </ul>
  *
  * <p>See flower-persistence/docs/persistence.md, "Failed saves".

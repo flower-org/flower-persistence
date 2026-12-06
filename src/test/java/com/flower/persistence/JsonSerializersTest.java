@@ -13,9 +13,12 @@ import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 public class JsonSerializersTest {
@@ -159,13 +162,14 @@ public class JsonSerializersTest {
     Map<String, byte[]> profileStates = new LinkedHashMap<>();
     profileStates.put("Metrics", metricsState);
     profileStates.put("Audit", encryptedState);
-    FlowCheckpoint checkpoint = FlowCheckpoint.afterStep(
-        "flow-1", "PLACE_ORDER", "WAIT_FILL", Instant.parse("2026-12-01T10:15:30Z"), flowState, profileStates);
+    FlowCheckpoint checkpoint = FlowCheckpoint.withTransition(
+        Checkpoint.AFTER_STEP_ITERATION, "flow-1", "PLACE_ORDER", "WAIT_FILL", Instant.parse("2026-12-01T10:15:30Z"),
+        flowState, profileStates);
 
     byte[] bytes = stateSerializer.serializeCheckpoint(checkpoint);
 
     assertEquals(
-        "{\"flowId\":\"flow-1\",\"at\":\"AFTER_STEP\",\"step\":\"PLACE_ORDER\","
+        "{\"flowId\":\"flow-1\",\"at\":\"AFTER_STEP_ITERATION\",\"step\":\"PLACE_ORDER\","
             + "\"nextStep\":\"WAIT_FILL\",\"executeAt\":\"2026-12-01T10:15:30Z\","
             + "\"flowState\":{\"type\":\"OrderFlow\",\"version\":1,\"fields\":{\"symbol\":{\"json\":\"BTC-USDT\"}}},"
             + "\"eventProfileStates\":{"
@@ -181,25 +185,53 @@ public class JsonSerializersTest {
   void checkpointRoundTripsEveryCheckpoint() {
     StateRecord flowState = new StateRecord(new StateRecordHeader("OrderFlow", 1), Map.of());
     Instant executeAt = Instant.parse("2026-12-01T10:15:30Z");
-    for (FlowCheckpoint checkpoint : List.of(
-        FlowCheckpoint.created("flow-1", flowState, Map.of()),
-        FlowCheckpoint.beforeStep("flow-1", "PLACE_ORDER", flowState, Map.of()),
-        FlowCheckpoint.afterStep("flow-1", "PLACE_ORDER", "WAIT_FILL", null, flowState, Map.of()),
-        FlowCheckpoint.afterStep("flow-1", "WAIT_FILL", "WAIT_FILL", executeAt, flowState, Map.of()),
-        FlowCheckpoint.afterLastStep("flow-1", "WAIT_FILL", executeAt, flowState, Map.of()),
-        FlowCheckpoint.finished("flow-1", flowState, Map.of()),
-        FlowCheckpoint.failed("flow-1", "java.lang.IllegalStateException: boom", flowState, Map.of()))) {
+    List<FlowCheckpoint> checkpoints = new ArrayList<>();
+    checkpoints.add(FlowCheckpoint.beforeFlow("flow-1", flowState, Map.of()));
+    for (Checkpoint at : List.of(Checkpoint.BEFORE_STEP, Checkpoint.BEFORE_STEP_ITERATION, Checkpoint.BEFORE_EXEC)) {
+      checkpoints.add(FlowCheckpoint.atStep(at, "flow-1", "PLACE_ORDER", flowState, Map.of()));
+    }
+    for (Checkpoint at : List.of(Checkpoint.AFTER_TRANSIT, Checkpoint.AFTER_STEP_ITERATION, Checkpoint.AFTER_STEP)) {
+      checkpoints.add(FlowCheckpoint.withTransition(at, "flow-1", "PLACE_ORDER", "WAIT_FILL", null, flowState, Map.of()));
+      checkpoints.add(FlowCheckpoint.withTransition(at, "flow-1", "WAIT_FILL", null, executeAt, flowState, Map.of()));
+    }
+    checkpoints.add(FlowCheckpoint.withTransition(
+        Checkpoint.AFTER_STEP_ITERATION, "flow-1", "WAIT_FILL", "WAIT_FILL", executeAt, flowState, Map.of()));
+    checkpoints.add(FlowCheckpoint.afterFlow("flow-1", flowState, Map.of()));
+    checkpoints.add(FlowCheckpoint.flowException("flow-1", "java.lang.IllegalStateException: boom", flowState, Map.of()));
+
+    Set<Checkpoint> covered = EnumSet.noneOf(Checkpoint.class);
+    for (FlowCheckpoint checkpoint : checkpoints) {
       FlowCheckpoint decoded = stateSerializer.deserializeCheckpoint(stateSerializer.serializeCheckpoint(checkpoint));
       assertEquals(checkpoint, decoded, checkpoint.toString());
+      covered.add(checkpoint.at());
     }
-    FlowCheckpoint terminal = stateSerializer.deserializeCheckpoint(stateSerializer.serializeCheckpoint(
-        FlowCheckpoint.afterLastStep("flow-1", "WAIT_FILL", null, flowState, Map.of())));
-    assertEquals(Checkpoint.AFTER_STEP, terminal.at());
+    assertEquals(EnumSet.allOf(Checkpoint.class), covered);
+  }
+
+  @Test
+  void checkpointTransitions() {
+    StateRecord flowState = new StateRecord(new StateRecordHeader("OrderFlow", 1), Map.of());
+    FlowCheckpoint terminal = FlowCheckpoint.withTransition(
+        Checkpoint.AFTER_STEP_ITERATION, "flow-1", "WAIT_FILL", null, null, flowState, Map.of());
     assertTrue(terminal.isTerminal());
     assertTrue(terminal.leavesStep());
     assertNull(terminal.nextStep());
-    assertFalse(FlowCheckpoint.afterStep("flow-1", "S", "S", null, flowState, Map.of()).leavesStep());
-    assertTrue(FlowCheckpoint.afterStep("flow-1", "S", "T", null, flowState, Map.of()).leavesStep());
+    FlowCheckpoint sameStep = FlowCheckpoint.withTransition(
+        Checkpoint.AFTER_TRANSIT, "flow-1", "S", "S", null, flowState, Map.of());
+    assertFalse(sameStep.isTerminal());
+    assertFalse(sameStep.leavesStep());
+    assertTrue(FlowCheckpoint.withTransition(
+        Checkpoint.AFTER_STEP, "flow-1", "S", "T", null, flowState, Map.of()).leavesStep());
+    assertFalse(FlowCheckpoint.atStep(Checkpoint.BEFORE_EXEC, "flow-1", "S", flowState, Map.of()).isTerminal());
+
+    assertThrows(IllegalArgumentException.class, () -> FlowCheckpoint.withTransition(
+        Checkpoint.AFTER_STEP, "flow-1", "S", "S", null, flowState, Map.of()));
+    assertThrows(IllegalArgumentException.class, () -> FlowCheckpoint.withTransition(
+        Checkpoint.BEFORE_STEP, "flow-1", "S", "T", null, flowState, Map.of()));
+    assertThrows(IllegalArgumentException.class, () -> FlowCheckpoint.atStep(
+        Checkpoint.AFTER_TRANSIT, "flow-1", "S", flowState, Map.of()));
+    assertThrows(IllegalArgumentException.class, () -> FlowCheckpoint.atStep(
+        Checkpoint.BEFORE_FLOW, "flow-1", "S", flowState, Map.of()));
   }
 
   @Test
@@ -209,17 +241,19 @@ public class JsonSerializersTest {
         "{" + state + "}",
         "{\"flowId\":\"f\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"NOPE\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_EXEC\",\"step\":\"S\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"BEFORE_TRANSIT\",\"step\":\"S\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP\",\"step\":\"S\",\"executeAt\":\"2026-12-01T10:15:30Z\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"CREATED\",\"step\":\"S\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"step\":\"S\",\"error\":\"e\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"nextStep\":\"T\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"step\":\"S\",\"executeAt\":\"x\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP_ITERATION\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_EXEC\",\"step\":\"S\",\"executeAt\":\"2026-12-01T10:15:30Z\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_FLOW\",\"step\":\"S\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP_ITERATION\",\"step\":\"S\",\"error\":\"e\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_TRANSIT\",\"nextStep\":\"T\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP_ITERATION\",\"step\":\"S\",\"executeAt\":\"x\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"step\":\"S\",\"nextStep\":\"S\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP\",\"step\":\"S\",\"nextStep\":\"T\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"FINISHED\",\"step\":\"S\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"FAILED\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"CREATED\"}")) {
+        "{\"flowId\":\"f\",\"at\":\"AFTER_FLOW\",\"step\":\"S\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"FLOW_EXCEPTION\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_FLOW\"}")) {
       assertThrows(
           IllegalArgumentException.class,
           () -> stateSerializer.deserializeCheckpoint(invalid.getBytes(StandardCharsets.UTF_8)),
