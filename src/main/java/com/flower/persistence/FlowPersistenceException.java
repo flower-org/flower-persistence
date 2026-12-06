@@ -21,28 +21,28 @@ import javax.annotation.Nullable;
  *   <li>local cleanup (connections, subscriptions, caches) runs as usual;
  *   <li>business compensation (e.g. cancelling orders) and outcome reporting ("Flow failed" alerts, failure
  *       metrics) are skipped: the Flow continues elsewhere;
- *   <li>the persistence layer doesn't save the Flow as {@link ResumePoint#FAILED}.
+ *   <li>the persistence layer doesn't save the Flow as {@link Checkpoint#FAILED}.
  * </ul>
  *
  * <p>See flower-persistence/docs/persistence.md, "Failed saves".
  */
 public class FlowPersistenceException extends RuntimeException {
   private final FlowId flowId;
-  private final ResumePoint resumePoint;
+  private final Checkpoint at;
 
   /**
    * @param flowId the Flow that couldn't be saved
-   * @param resumePoint the point whose save failed
+   * @param at the point whose save failed
    * @param message what happened
    * @param cause the store's exception, if any
    */
   public FlowPersistenceException(
-      FlowId flowId, ResumePoint resumePoint, String message, @Nullable Throwable cause) {
+      FlowId flowId, Checkpoint at, String message, @Nullable Throwable cause) {
     super(
-        String.format("Flow [%s] not saved at %s: %s", flowId, resumePoint, message),
+        String.format("Flow [%s] not saved at %s: %s", flowId, at, message),
         cause);
     this.flowId = Objects.requireNonNull(flowId);
-    this.resumePoint = Objects.requireNonNull(resumePoint);
+    this.at = Objects.requireNonNull(at);
   }
 
   /** The Flow that couldn't be saved. */
@@ -51,8 +51,8 @@ public class FlowPersistenceException extends RuntimeException {
   }
 
   /** The point whose save failed. */
-  public ResumePoint resumePoint() {
-    return resumePoint;
+  public Checkpoint at() {
+    return at;
   }
 
   /**

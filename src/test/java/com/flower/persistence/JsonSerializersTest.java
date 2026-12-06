@@ -165,7 +165,7 @@ public class JsonSerializersTest {
     byte[] bytes = stateSerializer.serializeCheckpoint(checkpoint);
 
     assertEquals(
-        "{\"flowId\":\"flow-1\",\"resumePoint\":\"AFTER_STEP\",\"step\":\"PLACE_ORDER\","
+        "{\"flowId\":\"flow-1\",\"at\":\"AFTER_STEP\",\"step\":\"PLACE_ORDER\","
             + "\"nextStep\":\"WAIT_FILL\",\"executeAt\":\"2026-12-01T10:15:30Z\","
             + "\"flowState\":{\"type\":\"OrderFlow\",\"version\":1,\"fields\":{\"symbol\":{\"json\":\"BTC-USDT\"}}},"
             + "\"eventProfileStates\":{"
@@ -178,7 +178,7 @@ public class JsonSerializersTest {
   }
 
   @Test
-  void checkpointRoundTripsEveryResumePoint() {
+  void checkpointRoundTripsEveryCheckpoint() {
     StateRecord flowState = new StateRecord(new StateRecordHeader("OrderFlow", 1), Map.of());
     Instant executeAt = Instant.parse("2026-12-01T10:15:30Z");
     for (FlowCheckpoint checkpoint : List.of(
@@ -194,7 +194,7 @@ public class JsonSerializersTest {
     }
     FlowCheckpoint terminal = stateSerializer.deserializeCheckpoint(stateSerializer.serializeCheckpoint(
         FlowCheckpoint.afterLastStep("flow-1", "WAIT_FILL", null, flowState, Map.of())));
-    assertEquals(ResumePoint.AFTER_STEP, terminal.resumePoint());
+    assertEquals(Checkpoint.AFTER_STEP, terminal.at());
     assertTrue(terminal.isTerminal());
     assertTrue(terminal.leavesStep());
     assertNull(terminal.nextStep());
@@ -208,18 +208,18 @@ public class JsonSerializersTest {
     for (String invalid : List.of(
         "{" + state + "}",
         "{\"flowId\":\"f\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"NOPE\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"BEFORE_TRANSIT\",\"step\":\"S\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"BEFORE_STEP\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"BEFORE_STEP\",\"step\":\"S\",\"executeAt\":\"2026-12-01T10:15:30Z\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"CREATED\",\"step\":\"S\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"AFTER_STEP\",\"step\":\"S\",\"error\":\"e\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"AFTER_STEP\",\"nextStep\":\"T\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"AFTER_STEP\",\"step\":\"S\",\"executeAt\":\"x\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"BEFORE_STEP\",\"step\":\"S\",\"nextStep\":\"T\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"FINISHED\",\"step\":\"S\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"FAILED\"," + state + "}",
-        "{\"flowId\":\"f\",\"resumePoint\":\"CREATED\"}")) {
+        "{\"flowId\":\"f\",\"at\":\"NOPE\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_TRANSIT\",\"step\":\"S\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP\",\"step\":\"S\",\"executeAt\":\"2026-12-01T10:15:30Z\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"CREATED\",\"step\":\"S\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"step\":\"S\",\"error\":\"e\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"nextStep\":\"T\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"AFTER_STEP\",\"step\":\"S\",\"executeAt\":\"x\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP\",\"step\":\"S\",\"nextStep\":\"T\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"FINISHED\",\"step\":\"S\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"FAILED\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"CREATED\"}")) {
       assertThrows(
           IllegalArgumentException.class,
           () -> stateSerializer.deserializeCheckpoint(invalid.getBytes(StandardCharsets.UTF_8)),

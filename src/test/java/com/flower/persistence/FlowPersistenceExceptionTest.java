@@ -15,12 +15,12 @@ public class FlowPersistenceExceptionTest {
   final FlowerId flowId = new FlowerId();
   final IOException storeError = new IOException("store down");
   final FlowPersistenceException saveFailed =
-      new FlowPersistenceException(flowId, ResumePoint.AFTER_STEP, "write failed", storeError);
+      new FlowPersistenceException(flowId, Checkpoint.AFTER_STEP, "write failed", storeError);
 
   @Test
-  void carriesFlowIdResumePointAndCause() {
+  void carriesFlowIdCheckpointAndCause() {
     assertSame(flowId, saveFailed.flowId());
-    assertEquals(ResumePoint.AFTER_STEP, saveFailed.resumePoint());
+    assertEquals(Checkpoint.AFTER_STEP, saveFailed.at());
     assertSame(storeError, saveFailed.getCause());
     assertTrue(saveFailed.getMessage().contains(flowId.toString()));
     assertTrue(saveFailed.getMessage().contains("AFTER_STEP"));

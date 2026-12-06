@@ -9,14 +9,14 @@ import java.util.Objects;
 import javax.annotation.Nullable;
 
 /**
- * A saved Flow: its state, the {@link ResumePoint} it was saved at, and the states of its EventProfiles.
- * Saved at {@link ResumePoint#FINISHED} / {@link ResumePoint#FAILED}, it's the Flow's final record.
+ * A saved Flow: its state, the {@link Checkpoint} it was saved at, and the states of its EventProfiles.
+ * Saved at {@link Checkpoint#FINISHED} / {@link Checkpoint#FAILED}, it's the Flow's final record.
  *
  * <p>Ownership and other store bookkeeping are not part of it.
  */
 public final class FlowCheckpoint {
   private final String flowId;
-  private final ResumePoint resumePoint;
+  private final Checkpoint at;
   @Nullable private final String step;
   @Nullable private final String nextStep;
   @Nullable private final Instant executeAt;
@@ -26,7 +26,7 @@ public final class FlowCheckpoint {
 
   private FlowCheckpoint(
       String flowId,
-      ResumePoint resumePoint,
+      Checkpoint at,
       @Nullable String step,
       @Nullable String nextStep,
       @Nullable Instant executeAt,
@@ -34,7 +34,7 @@ public final class FlowCheckpoint {
       StateRecord flowState,
       Map<String, byte[]> eventProfileStates) {
     this.flowId = Objects.requireNonNull(flowId);
-    this.resumePoint = Objects.requireNonNull(resumePoint);
+    this.at = Objects.requireNonNull(at);
     this.step = step;
     this.nextStep = nextStep;
     this.executeAt = executeAt;
@@ -56,7 +56,7 @@ public final class FlowCheckpoint {
    */
   public static FlowCheckpoint created(
       String flowId, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
-    return new FlowCheckpoint(flowId, ResumePoint.CREATED, null, null, null, null, flowState, eventProfileStates);
+    return new FlowCheckpoint(flowId, Checkpoint.CREATED, null, null, null, null, flowState, eventProfileStates);
   }
 
   /**
@@ -71,7 +71,7 @@ public final class FlowCheckpoint {
   public static FlowCheckpoint beforeStep(
       String flowId, String step, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
     return new FlowCheckpoint(
-        flowId, ResumePoint.BEFORE_STEP, Objects.requireNonNull(step), null, null, null, flowState,
+        flowId, Checkpoint.BEFORE_STEP, Objects.requireNonNull(step), null, null, null, flowState,
         eventProfileStates);
   }
 
@@ -95,7 +95,7 @@ public final class FlowCheckpoint {
       StateRecord flowState,
       Map<String, byte[]> eventProfileStates) {
     return new FlowCheckpoint(
-        flowId, ResumePoint.AFTER_STEP, Objects.requireNonNull(step), Objects.requireNonNull(nextStep),
+        flowId, Checkpoint.AFTER_STEP, Objects.requireNonNull(step), Objects.requireNonNull(nextStep),
         executeAt, null, flowState, eventProfileStates);
   }
 
@@ -117,7 +117,7 @@ public final class FlowCheckpoint {
       StateRecord flowState,
       Map<String, byte[]> eventProfileStates) {
     return new FlowCheckpoint(
-        flowId, ResumePoint.AFTER_STEP, Objects.requireNonNull(step), null, executeAt, null, flowState,
+        flowId, Checkpoint.AFTER_STEP, Objects.requireNonNull(step), null, executeAt, null, flowState,
         eventProfileStates);
   }
 
@@ -131,7 +131,7 @@ public final class FlowCheckpoint {
    */
   public static FlowCheckpoint finished(
       String flowId, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
-    return new FlowCheckpoint(flowId, ResumePoint.FINISHED, null, null, null, null, flowState, eventProfileStates);
+    return new FlowCheckpoint(flowId, Checkpoint.FINISHED, null, null, null, null, flowState, eventProfileStates);
   }
 
   /**
@@ -146,7 +146,7 @@ public final class FlowCheckpoint {
   public static FlowCheckpoint failed(
       String flowId, String error, StateRecord flowState, Map<String, byte[]> eventProfileStates) {
     return new FlowCheckpoint(
-        flowId, ResumePoint.FAILED, null, null, null, Objects.requireNonNull(error), flowState,
+        flowId, Checkpoint.FAILED, null, null, null, Objects.requireNonNull(error), flowState,
         eventProfileStates);
   }
 
@@ -155,13 +155,13 @@ public final class FlowCheckpoint {
     return flowId;
   }
 
-  public ResumePoint resumePoint() {
-    return resumePoint;
+  public Checkpoint at() {
+    return at;
   }
 
   /**
-   * The Step of the point: the Step about to run at {@link ResumePoint#BEFORE_STEP}, the Step whose iteration
-   * is done at {@link ResumePoint#AFTER_STEP}. Null otherwise.
+   * The Step of the point: the Step about to run at {@link Checkpoint#BEFORE_STEP}, the Step whose iteration
+   * is done at {@link Checkpoint#AFTER_STEP}. Null otherwise.
    */
   @Nullable
   public String step() {
@@ -169,7 +169,7 @@ public final class FlowCheckpoint {
   }
 
   /**
-   * {@link ResumePoint#AFTER_STEP} only: the next Step, which may be {@link #step} itself; null for a
+   * {@link Checkpoint#AFTER_STEP} only: the next Step, which may be {@link #step} itself; null for a
    * terminal Transition.
    */
   @Nullable
@@ -179,24 +179,24 @@ public final class FlowCheckpoint {
 
   /** True if saved after the last Step's iteration: its Transition is terminal, the Flow finishes. */
   public boolean isTerminal() {
-    return resumePoint == ResumePoint.AFTER_STEP && nextStep == null;
+    return at == Checkpoint.AFTER_STEP && nextStep == null;
   }
 
   /**
-   * {@link ResumePoint#AFTER_STEP} only: true if the Flow leaves {@link #step} (to a different Step, or
+   * {@link Checkpoint#AFTER_STEP} only: true if the Flow leaves {@link #step} (to a different Step, or
    * terminal), so {@code AFTER_STEP} fires on resume.
    */
   public boolean leavesStep() {
-    return resumePoint == ResumePoint.AFTER_STEP && !Objects.equals(step, nextStep);
+    return at == Checkpoint.AFTER_STEP && !Objects.equals(step, nextStep);
   }
 
-  /** {@link ResumePoint#AFTER_STEP} only: when the Transition's delay ends, null - no delay. */
+  /** {@link Checkpoint#AFTER_STEP} only: when the Transition's delay ends, null - no delay. */
   @Nullable
   public Instant executeAt() {
     return executeAt;
   }
 
-  /** {@link ResumePoint#FAILED} only: the Flow's exception, as text. */
+  /** {@link Checkpoint#FAILED} only: the Flow's exception, as text. */
   @Nullable
   public String error() {
     return error;
@@ -217,7 +217,7 @@ public final class FlowCheckpoint {
     if (!(o instanceof FlowCheckpoint)) return false;
     FlowCheckpoint that = (FlowCheckpoint) o;
     if (!flowId.equals(that.flowId)
-        || resumePoint != that.resumePoint
+        || at != that.at
         || !Objects.equals(step, that.step)
         || !Objects.equals(nextStep, that.nextStep)
         || !Objects.equals(executeAt, that.executeAt)
@@ -234,12 +234,12 @@ public final class FlowCheckpoint {
 
   @Override
   public int hashCode() {
-    return Objects.hash(flowId, resumePoint, step, nextStep, executeAt, error, flowState);
+    return Objects.hash(flowId, at, step, nextStep, executeAt, error, flowState);
   }
 
   @Override
   public String toString() {
-    return "FlowCheckpoint{" + flowId + ", " + resumePoint + ", step=" + step + ", nextStep=" + nextStep + ", executeAt=" + executeAt
+    return "FlowCheckpoint{" + flowId + ", " + at + ", step=" + step + ", nextStep=" + nextStep + ", executeAt=" + executeAt
         + (error == null ? "" : ", error") + ", " + flowState + ", eventProfiles=" + eventProfileStates.keySet()
         + "}";
   }

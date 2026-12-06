@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.flower.persistence.ResumePoint;
+import com.flower.persistence.Checkpoint;
 import com.flower.persistence.FlowCheckpoint;
 import com.flower.persistence.StateRecordHeader;
 import com.flower.persistence.StateRecord;
@@ -34,7 +34,7 @@ import javax.annotation.Nullable;
  * <p>Checkpoint, with EventProfile states embedded the same way as fields:
  *
  * <pre>{@code
- * {"flowId":"...","resumePoint":"AFTER_STEP","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
+ * {"flowId":"...","at":"AFTER_STEP","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
  *  "executeAt":"2026-12-01T10:15:30Z",
  *  "flowState":{"type":"OrderFlow","version":1,"fields":{...}},
  *  "eventProfileStates":{"Metrics":{"json":{"type":"Metrics","version":1,"fields":{...}}}}}
@@ -52,7 +52,7 @@ public class JsonStateSerializer implements StateSerializer {
   static final String BASE64 = "base64";
 
   static final String FLOW_ID = "flowId";
-  static final String RESUME_POINT = "resumePoint";
+  static final String AT = "at";
   static final String STEP = "step";
   static final String NEXT_STEP = "nextStep";
   static final String ERROR = "error";
@@ -112,7 +112,7 @@ public class JsonStateSerializer implements StateSerializer {
   public byte[] serializeCheckpoint(FlowCheckpoint checkpoint) {
     ObjectNode root = mapper.createObjectNode();
     root.put(FLOW_ID, checkpoint.flowId());
-    root.put(RESUME_POINT, checkpoint.resumePoint().name());
+    root.put(AT, checkpoint.at().name());
     putIfNotNull(root, STEP, checkpoint.step());
     putIfNotNull(root, NEXT_STEP, checkpoint.nextStep());
     Instant executeAt = checkpoint.executeAt();
@@ -131,7 +131,7 @@ public class JsonStateSerializer implements StateSerializer {
     String what = "Checkpoint";
     JsonNode root = read(bytes, what);
     String flowId = requiredText(root, FLOW_ID, what);
-    String resumePointName = requiredText(root, RESUME_POINT, what);
+    String atName = requiredText(root, AT, what);
     String step = optionalText(root, STEP, what);
     String nextStep = optionalText(root, NEXT_STEP, what);
     String error = optionalText(root, ERROR, what);
@@ -150,44 +150,44 @@ public class JsonStateSerializer implements StateSerializer {
       throw new IllegalArgumentException(what + " has invalid [" + EXECUTE_AT + "]: " + executeAtText, e);
     }
 
-    ResumePoint resumePoint;
+    Checkpoint at;
     try {
-      resumePoint = ResumePoint.valueOf(resumePointName);
+      at = Checkpoint.valueOf(atName);
     } catch (IllegalArgumentException e) {
-      throw new IllegalArgumentException(what + " has unknown [" + RESUME_POINT + "]: " + resumePointName, e);
+      throw new IllegalArgumentException(what + " has unknown [" + AT + "]: " + atName, e);
     }
 
-    switch (resumePoint) {
+    switch (at) {
       case CREATED:
-        rejectPresent(what, resumePoint, STEP, step);
-        rejectPresent(what, resumePoint, NEXT_STEP, nextStep);
-        rejectPresent(what, resumePoint, EXECUTE_AT, executeAtText);
-        rejectPresent(what, resumePoint, ERROR, error);
+        rejectPresent(what, at, STEP, step);
+        rejectPresent(what, at, NEXT_STEP, nextStep);
+        rejectPresent(what, at, EXECUTE_AT, executeAtText);
+        rejectPresent(what, at, ERROR, error);
         return FlowCheckpoint.created(flowId, flowState, profileStates);
       case BEFORE_STEP:
-        rejectPresent(what, resumePoint, NEXT_STEP, nextStep);
-        rejectPresent(what, resumePoint, EXECUTE_AT, executeAtText);
-        rejectPresent(what, resumePoint, ERROR, error);
-        return FlowCheckpoint.beforeStep(flowId, require(what, resumePoint, STEP, step), flowState, profileStates);
+        rejectPresent(what, at, NEXT_STEP, nextStep);
+        rejectPresent(what, at, EXECUTE_AT, executeAtText);
+        rejectPresent(what, at, ERROR, error);
+        return FlowCheckpoint.beforeStep(flowId, require(what, at, STEP, step), flowState, profileStates);
       case AFTER_STEP:
-        rejectPresent(what, resumePoint, ERROR, error);
-        String finishedStep = require(what, resumePoint, STEP, step);
+        rejectPresent(what, at, ERROR, error);
+        String finishedStep = require(what, at, STEP, step);
         return nextStep == null
             ? FlowCheckpoint.afterLastStep(flowId, finishedStep, executeAt, flowState, profileStates)
             : FlowCheckpoint.afterStep(flowId, finishedStep, nextStep, executeAt, flowState, profileStates);
       case FINISHED:
-        rejectPresent(what, resumePoint, STEP, step);
-        rejectPresent(what, resumePoint, NEXT_STEP, nextStep);
-        rejectPresent(what, resumePoint, EXECUTE_AT, executeAtText);
-        rejectPresent(what, resumePoint, ERROR, error);
+        rejectPresent(what, at, STEP, step);
+        rejectPresent(what, at, NEXT_STEP, nextStep);
+        rejectPresent(what, at, EXECUTE_AT, executeAtText);
+        rejectPresent(what, at, ERROR, error);
         return FlowCheckpoint.finished(flowId, flowState, profileStates);
       case FAILED:
-        rejectPresent(what, resumePoint, STEP, step);
-        rejectPresent(what, resumePoint, NEXT_STEP, nextStep);
-        rejectPresent(what, resumePoint, EXECUTE_AT, executeAtText);
-        return FlowCheckpoint.failed(flowId, require(what, resumePoint, ERROR, error), flowState, profileStates);
+        rejectPresent(what, at, STEP, step);
+        rejectPresent(what, at, NEXT_STEP, nextStep);
+        rejectPresent(what, at, EXECUTE_AT, executeAtText);
+        return FlowCheckpoint.failed(flowId, require(what, at, ERROR, error), flowState, profileStates);
     }
-    throw new AssertionError("Unhandled resume point: " + resumePoint);
+    throw new AssertionError("Unhandled checkpoint: " + at);
   }
 
   // ---------------- Helpers ----------------
@@ -293,15 +293,15 @@ public class JsonStateSerializer implements StateSerializer {
     }
   }
 
-  static void rejectPresent(String what, ResumePoint resumePoint, String name, @Nullable Object value) {
+  static void rejectPresent(String what, Checkpoint at, String name, @Nullable Object value) {
     if (value != null) {
-      throw new IllegalArgumentException(what + " at " + resumePoint + " can't have [" + name + "]");
+      throw new IllegalArgumentException(what + " at " + at + " can't have [" + name + "]");
     }
   }
 
-  static String require(String what, ResumePoint resumePoint, String name, @Nullable String value) {
+  static String require(String what, Checkpoint at, String name, @Nullable String value) {
     if (value == null) {
-      throw new IllegalArgumentException(what + " at " + resumePoint + " has no [" + name + "]");
+      throw new IllegalArgumentException(what + " at " + at + " has no [" + name + "]");
     }
     return value;
   }

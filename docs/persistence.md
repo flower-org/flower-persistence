@@ -1,7 +1,7 @@
 # Flower Persistence - Design
 
 Status: draft, partially implemented. Done: resume in the [Flower](https://github.com/flower-org/flower) core
-(H4, see [Core hooks](#core-hooks)), and in this module the annotations, `ResumePoint`, `FlowCheckpoint`, the
+(H4, see [Core hooks](#core-hooks)), and in this module the annotations, `Checkpoint`, `FlowCheckpoint`, the
 JSON serializers and `FlowPersistenceException`. Not yet: saving, stores, ownership, cluster. See also the
 "Persistence" section in Flower's [todo.txt](https://github.com/flower-org/flower/blob/master/docs/todo.txt).
 
@@ -28,19 +28,20 @@ JSON serializers and `FlowPersistenceException`. Not yet: saving, stores, owners
 
 ## Execution semantics
 
-### Resume points
+### Checkpoints
 
-A Flow is saved, and resumed from, at points defined by `com.flower.persistence.ResumePoint`. **Each point
-is anchored to an Event** (`ResumePoint.eventType()`), and the Flow is saved once that Event is fully done:
+A Flow is saved at checkpoints, defined by `com.flower.persistence.Checkpoint`; all but the final ones
+(`FINISHED`, `FAILED`) can be resumed from. **Each checkpoint is anchored to an Event**
+(`Checkpoint.eventType()`), and the Flow is saved once that Event is fully done:
 all its blocking Event Functions, of all EventProfiles, have completed. Resuming continues with what
 follows that Event in the Flow lifecycle (see [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)), so the Event itself never fires
 again.
 
-Note that the `BEFORE_STEP` / `AFTER_STEP` points follow the `BEFORE_STEP_ITERATION` /
+Note that the `BEFORE_STEP` / `AFTER_STEP` checkpoints follow the `BEFORE_STEP_ITERATION` /
 `AFTER_STEP_ITERATION` Events, not the `BEFORE_STEP` / `AFTER_STEP` Events: they're reached for every Step
 iteration. Below, "Saved after" and "Resume continues with" list Events.
 
-| `ResumePoint` | Saved after | Data, besides the [common fields](#checkpoint-data) | Resume continues with |
+| `Checkpoint` | Saved after | Data, besides the [common fields](#checkpoint-data) | Resume continues with |
 |---|---|---|---|
 | `CREATED` | `BEFORE_FLOW` | - | `BEFORE_STEP` of the first Step → … |
 | `BEFORE_STEP` | `BEFORE_STEP_ITERATION` | `step`: the Step about to run | `BEFORE_EXEC`, then the Step Function (or Simple Step Function) of `step` |
@@ -81,9 +82,9 @@ Notes:
   cleanup.
 - A Flow that stops before `BEFORE_FLOW` is done hasn't been saved, and is lost.
 
-#### Which points are saved
+#### Which checkpoints are saved
 
-| `ResumePoint` | Saved | Why |
+| `Checkpoint` | Saved | Why |
 |---|---|---|
 | `CREATED` | always | the Flow survives a crash before its first Step completes |
 | `AFTER_STEP` | always | the main save: the iteration's outcome and the decided Transition, before the delay |
@@ -98,7 +99,7 @@ A checkpoint stores:
 |---|---|
 | `flowId`, `parentFlowId` | `FlowerId` (`FlowerIdSerializer` already round-trips it) |
 | `flowTypeName` | `@FlowType(name)` |
-| `resumePoint` | `ResumePoint` |
+| `at` | `Checkpoint` |
 | `step` | `BEFORE_STEP`: the Step about to run; `AFTER_STEP`: the Step whose iteration is done |
 | `nextStep` | `AFTER_STEP` only: the next Step, possibly `step` itself; null for a terminal Transition |
 | `executeAt` | `AFTER_STEP` only: save time + `InternalTransition.getDelay()`, null - immediately |
@@ -119,7 +120,7 @@ an Event boundary"). The persistence layer then:
 
 1. Deserializes Flow state and EventProfile states. EventProfiles without `@Persist` fields get fresh
    instances (the engine does that for EventProfile states not given).
-2. Calls `resume` with `FlowResume.after(resumePoint.eventType(), state)`, the restored `FlowId`, `step`,
+2. Calls `resume` with `FlowResume.after(checkpoint.at().eventType(), state)`, the restored `FlowId`, `step`,
    and for `AFTER_STEP` the Transition to `nextStep` with the remaining delay `max(0, executeAt - now)`.
 3. Possibly fires a `FLOW_RESUMED` Event first, so profiles can re-create transient resources. Not in the
    engine yet: `resume` is a pure continuation. Instead, a resumed Flow has its `@Resumed` flag
@@ -248,10 +249,10 @@ Both must be stateless (instances are shared) and have a no-arg constructor.
 `StateRecord` distinguishes a null field (key mapped to `null`) from a missing one (no key, e.g. a field
 added in a later version), which keeps its constructor value.
 
-`FlowCheckpoint` is a saved Flow: `flowId`, `resumePoint`, `step`, `nextStep`, `executeAt` (an `Instant`,
+`FlowCheckpoint` is a saved Flow: `flowId`, `at` (its `Checkpoint`), `step`, `nextStep`, `executeAt` (an `Instant`,
 since time passes while a checkpoint is stored), `error`, the Flow's `StateRecord`, and the EventProfile states by
 EventProfile name. Each EventProfile state is serialized by **that EventProfile's** `StateSerializer`
-first, and embedded in the checkpoint as bytes. It's created with a factory per `ResumePoint`
+first, and embedded in the checkpoint as bytes. It's created with a factory per `Checkpoint`
 (`created`, `beforeStep`, `afterStep`, `afterLastStep`, `finished`, `failed`). Ownership and
 other store bookkeeping are not part of it.
 
@@ -260,7 +261,7 @@ states) are embedded as JSON, other bytes are stored as base64. JSON is embedded
 reproduces the exact bytes, so deserializing always returns the original bytes:
 
 ```json
-{"flowId":"...","resumePoint":"AFTER_STEP","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
+{"flowId":"...","at":"AFTER_STEP","step":"PLACE_ORDER","nextStep":"WAIT_FILL",
  "executeAt":"2026-12-01T10:15:30Z",
  "flowState":{"type":"OrderFlow","version":1,"fields":{
    "symbol":{"json":"BTC-USDT"},
@@ -281,7 +282,7 @@ These replace the old whole-object `StateSerializer` and the unused core stubs (
 
 > **Superseded, to be rewritten.** Later decisions changed the split described in this section and the next
 > one: the engine only provides **resume**, and saving is done outside the engine by a common
-> `PersistenceProfile` (an EventProfile in `com.flower.persistence`) at the [Resume points](#resume-points),
+> `PersistenceProfile` (an EventProfile in `com.flower.persistence`) at the [Checkpoints](#checkpoints),
 > which are anchored to Events. There is no engine-side `FlowCheckpointer` (H2). What the engine still needs
 > for that is open. A failed save needs nothing from the engine (H3): it fails the Flow through
 > `FLOW_EXCEPTION`, see [Failed saves](#failed-saves).

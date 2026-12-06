@@ -1,7 +1,7 @@
 # flower-persistence
 
 Flow state persistence for [Flower](https://github.com/flower-org/flower): the `com.flower.persistence`
-package (`@Persistent` / `@Persist` annotations, `ResumePoint`, `FlowCheckpoint`, state serializers and
+package (`@Persistent` / `@Persist` annotations, `Checkpoint`, `FlowCheckpoint`, state serializers and
 their default JSON implementations).
 
 Depends on `flower`; the `flower` core never references this module.

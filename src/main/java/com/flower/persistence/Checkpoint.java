@@ -3,7 +3,8 @@ package com.flower.persistence;
 import com.flower.anno.event.EventType;
 
 /**
- * Points of Flow execution where a Flow can be saved, and resumed from.
+ * Points of Flow execution where a Flow is saved. All but the final ones ({@link #isFinal()}) can be resumed
+ * from.
  *
  * <p>Each point follows an Event, see {@link #eventType()}, and a Flow is saved once that Event is fully
  * done: all its blocking Event Functions, of all EventProfiles, have completed. Resuming continues with what
@@ -13,9 +14,9 @@ import com.flower.anno.event.EventType;
  * the Flow state, and can't be saved in general. A Flow that stops there resumes from its previous save, and
  * runs the Step again.
  *
- * <p>See flower-persistence/docs/persistence.md, "Resume points".
+ * <p>See flower-persistence/docs/persistence.md, "Checkpoints".
  */
-public enum ResumePoint {
+public enum Checkpoint {
   /**
    * After {@code BEFORE_FLOW}: the Flow has started.
    *
@@ -49,7 +50,7 @@ public enum ResumePoint {
 
   final EventType eventType;
 
-  ResumePoint(EventType eventType) {
+  Checkpoint(EventType eventType) {
     this.eventType = eventType;
   }
 
