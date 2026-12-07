@@ -20,6 +20,8 @@ dependencies {
     api project(':flower')
     api 'com.fasterxml.jackson.core:jackson-databind:2.20.1'
     implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310:2.20.1'
+    // TypeToken: resolves generic field types against the concrete class
+    implementation 'com.google.guava:guava:31.1-jre'
 
     // Runtime too: the validator reads @Nullable by reflection
     implementation 'com.google.code.findbugs:jsr305:3.0.2'

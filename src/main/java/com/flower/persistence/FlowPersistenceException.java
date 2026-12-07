@@ -10,8 +10,12 @@ import java.util.Set;
 import javax.annotation.Nullable;
 
 /**
- * A Flow couldn't be saved: the store failed, rejected the write (e.g. another executor owns the Flow), or the
- * Flow was already marked as not savable on this executor after an earlier failed save.
+ * A Flow couldn't be saved because persistence is unavailable: the store failed, rejected the write (e.g. another
+ * executor owns the Flow), or the Flow was already marked as not savable on this executor after an earlier
+ * failed write.
+ *
+ * <p>Not for state that can't be serialized: that's a bug, which retrying can't fix, and fails the Flow with
+ * {@link FlowSerializationException} instead.
  *
  * <p>It fails the Flow through the normal path, so {@code FLOW_EXCEPTION} fires as usual. But the Flow itself
  * hasn't failed: the store keeps its last good record, and the Flow is resumed from it, here after a restart

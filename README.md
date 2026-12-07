@@ -1,8 +1,28 @@
 # flower-persistence
 
-Flow state persistence for [Flower](https://github.com/flower-org/flower): the `com.flower.persistence`
-package (`@Persistent` / `@Persist` annotations, `Checkpoint`, `FlowCheckpoint`, state serializers and
-their default JSON implementations).
+Flow state persistence for [Flower](https://github.com/flower-org/flower): saves `@Persistent` Flows to a
+`FlowStore` at their checkpoints.
+
+```java
+FlowerEngine flower = new PersistentFlower(new Flower(), store);   // store: your FlowStore implementation
+flower.registerFlow(OrderFlow.class);
+flower.initialize();
+```
+
+```java
+@FlowType(firstStep = "PLACE_ORDER")
+@Persistent
+class OrderFlow {
+  @State @Persist String symbol;        // saved
+  @State @Nullable QuoteCache cache;    // not saved
+  ...
+}
+```
+
+The `com.flower.persistence` package: `@Persistent` / `@Persist` / `@PersistField` annotations, `Checkpoint`,
+`FlowCheckpoint`, state serializers and their default JSON implementations, `PersistentFlower` and
+`PersistenceProfile`, and the `FlowStore` SPI (implemented by the application; an in-memory one is in the
+tests). Resume and ownership aren't implemented yet.
 
 Depends on `flower`; the `flower` core never references this module.
 

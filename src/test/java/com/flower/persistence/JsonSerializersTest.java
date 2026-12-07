@@ -187,7 +187,7 @@ public class JsonSerializersTest {
     Instant executeAt = Instant.parse("2026-12-01T10:15:30Z");
     List<FlowCheckpoint> checkpoints = new ArrayList<>();
     checkpoints.add(FlowCheckpoint.beforeFlow("flow-1", flowState, Map.of()));
-    for (Checkpoint at : List.of(Checkpoint.BEFORE_STEP, Checkpoint.BEFORE_STEP_ITERATION, Checkpoint.BEFORE_EXEC)) {
+    for (Checkpoint at : List.of(Checkpoint.BEFORE_STEP, Checkpoint.BEFORE_STEP_ITERATION)) {
       checkpoints.add(FlowCheckpoint.atStep(at, "flow-1", "PLACE_ORDER", flowState, Map.of()));
     }
     for (Checkpoint at : List.of(Checkpoint.AFTER_TRANSIT, Checkpoint.AFTER_STEP_ITERATION, Checkpoint.AFTER_STEP)) {
@@ -222,7 +222,7 @@ public class JsonSerializersTest {
     assertFalse(sameStep.leavesStep());
     assertTrue(FlowCheckpoint.withTransition(
         Checkpoint.AFTER_STEP, "flow-1", "S", "T", null, flowState, Map.of()).leavesStep());
-    assertFalse(FlowCheckpoint.atStep(Checkpoint.BEFORE_EXEC, "flow-1", "S", flowState, Map.of()).isTerminal());
+    assertFalse(FlowCheckpoint.atStep(Checkpoint.BEFORE_STEP_ITERATION, "flow-1", "S", flowState, Map.of()).isTerminal());
 
     assertThrows(IllegalArgumentException.class, () -> FlowCheckpoint.withTransition(
         Checkpoint.AFTER_STEP, "flow-1", "S", "S", null, flowState, Map.of()));
@@ -244,7 +244,8 @@ public class JsonSerializersTest {
         "{\"flowId\":\"f\",\"at\":\"AFTER_EXEC\",\"step\":\"S\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"BEFORE_TRANSIT\",\"step\":\"S\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP_ITERATION\"," + state + "}",
-        "{\"flowId\":\"f\",\"at\":\"BEFORE_EXEC\",\"step\":\"S\",\"executeAt\":\"2026-12-01T10:15:30Z\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_EXEC\",\"step\":\"S\"," + state + "}",
+        "{\"flowId\":\"f\",\"at\":\"BEFORE_STEP_ITERATION\",\"step\":\"S\",\"executeAt\":\"2026-12-01T10:15:30Z\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"BEFORE_FLOW\",\"step\":\"S\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"AFTER_STEP_ITERATION\",\"step\":\"S\",\"error\":\"e\"," + state + "}",
         "{\"flowId\":\"f\",\"at\":\"AFTER_TRANSIT\",\"nextStep\":\"T\"," + state + "}",

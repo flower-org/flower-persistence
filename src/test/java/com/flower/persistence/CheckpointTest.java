@@ -11,18 +11,22 @@ import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 
 public class CheckpointTest {
+  /** BEFORE_EXEC: inside the Step's catching scope; AFTER_EXEC, BEFORE_TRANSIT: need the Step's return value. */
+  static final Set<EventType> NOT_CHECKPOINTS =
+      EnumSet.of(EventType.BEFORE_EXEC, EventType.AFTER_EXEC, EventType.BEFORE_TRANSIT);
+
   @Test
-  void mirrorsEventTypesExceptBetweenStepAndTransit() {
+  void mirrorsEventTypesExceptAroundTheStepFunction() {
     for (EventType eventType : EventType.values()) {
       Checkpoint checkpoint = Checkpoint.of(eventType);
-      if (eventType == EventType.AFTER_EXEC || eventType == EventType.BEFORE_TRANSIT) {
+      if (NOT_CHECKPOINTS.contains(eventType)) {
         assertNull(checkpoint, eventType.name());
       } else {
         assertSame(eventType, checkpoint.eventType(), eventType.name());
         assertEquals(eventType.name(), checkpoint.name());
       }
     }
-    assertEquals(EventType.values().length - 2, Checkpoint.values().length);
+    assertEquals(EventType.values().length - NOT_CHECKPOINTS.size(), Checkpoint.values().length);
   }
 
   @Test
@@ -39,7 +43,6 @@ public class CheckpointTest {
             Checkpoint.AFTER_STEP,
             Checkpoint.BEFORE_STEP_ITERATION,
             Checkpoint.AFTER_STEP_ITERATION,
-            Checkpoint.BEFORE_EXEC,
             Checkpoint.AFTER_TRANSIT),
         matching(Checkpoint::hasStep));
   }

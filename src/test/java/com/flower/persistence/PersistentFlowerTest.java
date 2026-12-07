@@ -2,6 +2,8 @@ package com.flower.persistence;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.flower.anno.event.EventProfileContainer;
 import com.flower.anno.event.EventProfiles;
@@ -38,18 +40,33 @@ public class PersistentFlowerTest {
   @Test
   void delegatesToTheWrappedEngine() throws Exception {
     Flower flower = new Flower();
-    PersistentFlower persistentFlower = new PersistentFlower(flower);
+    PersistentFlower persistentFlower = new PersistentFlower(flower, new InMemoryFlowStore());
     try {
       persistentFlower.registerFlow(TestFlow.class);
       persistentFlower.registerEventProfile(Profile.class);
       persistentFlower.initialize();
 
       assertSame(flower, persistentFlower.engine());
-      assertEquals(Set.of(Profile.class), persistentFlower.getEventProfiles(TestFlow.class));
+      assertEquals(Set.of(Profile.class, PersistenceProfile.class), persistentFlower.getEventProfiles(TestFlow.class));
       TestFlow result = persistentFlower.getFlowExec(TestFlow.class).runFlow(new TestFlow()).getFuture().get();
       assertEquals("done", result.result);
     } finally {
       persistentFlower.shutdownScheduler();
+    }
+  }
+
+  @Test
+  void rejectsAnInitializedEngine() {
+    Flower flower = new Flower();
+    try {
+      flower.registerFlow(TestFlow.class);
+      flower.registerEventProfile(Profile.class);
+      flower.initialize();
+      IllegalStateException e =
+          assertThrows(IllegalStateException.class, () -> new PersistentFlower(flower, new InMemoryFlowStore()));
+      assertTrue(e.getMessage().contains("before initializing it"), e.getMessage());
+    } finally {
+      flower.shutdownScheduler();
     }
   }
 }

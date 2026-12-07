@@ -61,8 +61,8 @@ public final class FlowCheckpoint {
   }
 
   /**
-   * Saved at a checkpoint that holds only the Step: {@link Checkpoint#BEFORE_STEP},
-   * {@link Checkpoint#BEFORE_STEP_ITERATION} or {@link Checkpoint#BEFORE_EXEC}.
+   * Saved at a checkpoint that holds only the Step: {@link Checkpoint#BEFORE_STEP} or
+   * {@link Checkpoint#BEFORE_STEP_ITERATION}.
    *
    * @param at the checkpoint
    * @param flowId serialized {@code FlowId}, see {@code FlowerIdSerializer}
@@ -237,7 +237,8 @@ public final class FlowCheckpoint {
 
   @Override
   public String toString() {
-    return "FlowCheckpoint{" + flowId + ", " + at + ", step=" + step + ", nextStep=" + nextStep + ", executeAt=" + executeAt
+    return "FlowCheckpoint{" + flowId + ", " + at + ", step=" + step + ", nextStep=" + nextStep
+        + ", executeAt=" + executeAt
         + (error == null ? "" : ", error") + ", " + flowState + ", eventProfiles=" + eventProfileStates.keySet()
         + "}";
   }

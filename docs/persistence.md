@@ -2,9 +2,10 @@
 
 Status: draft, partially implemented. Done: most [Flower](https://github.com/flower-org/flower) core hooks
 this module needs (see [Core hooks](#core-hooks); open: H13 for startup validation, H5-H7 for later phases);
-in this module the annotations, `Checkpoint`,
-`FlowCheckpoint`, the JSON serializers, `FlowPersistenceException`, and a delegating `PersistentFlower`. Not
-yet: the state codec, startup validation, saving, stores, resume, ownership, cluster. See also the
+in this module the annotations, `Checkpoint`, `FlowCheckpoint`, the JSON serializers,
+`FlowPersistenceException`, the state codec (`PersistentStateMapping`), a minimal `FlowStore` SPI (an in-memory
+implementation is in the tests), and saving: `PersistenceProfile`, registered by `PersistentFlower`. Not yet: startup
+validation, resume, ownership, cluster. See also the
 "Persistence" section in Flower's [todo.txt](https://github.com/flower-org/flower/blob/master/docs/todo.txt).
 
 ## Goals
@@ -34,10 +35,11 @@ yet: the state codec, startup validation, saving, stores, resume, ownership, clu
 
 A Flow is saved at checkpoints, defined by `com.flower.persistence.Checkpoint`. **Each checkpoint follows
 an Event, and mirrors `EventType`**: same names, `Checkpoint.eventType()` / `Checkpoint.of(EventType)`, except
-`AFTER_EXEC` and `BEFORE_TRANSIT` (see below). The Flow is saved once that Event is fully done: all its
-blocking Event Functions, of all EventProfiles, have completed. Resuming continues with what follows that
-Event in the Flow lifecycle (see [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)),
-so the Event itself never fires again. All but the final checkpoints (`AFTER_FLOW`, `FLOW_EXCEPTION`) can be
+`BEFORE_EXEC`, `AFTER_EXEC` and `BEFORE_TRANSIT` (see [Not checkpoints](#not-checkpoints)). The Flow is saved
+once that Event is fully done: all its blocking Event Functions, of all EventProfiles, have completed.
+Resuming continues with what follows that Event in the Flow lifecycle (see
+[events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)), so the Event itself never
+fires again. All but the final checkpoints (`AFTER_FLOW`, `FLOW_EXCEPTION`) can be
 resumed from.
 
 Besides the Flow's state, a checkpoint holds what resuming from it needs, which is what `FlowResume` needs
@@ -47,8 +49,7 @@ after that Event:
 |---|---|---|
 | `BEFORE_FLOW` | - | `BEFORE_STEP` of the first Step → … |
 | `BEFORE_STEP` | `step`: the Step just entered | `BEFORE_STEP_ITERATION` |
-| `BEFORE_STEP_ITERATION` | `step`: the Step about to run | `BEFORE_EXEC` |
-| `BEFORE_EXEC` | `step` | the Step Function (or Simple Step Function) of `step` |
+| `BEFORE_STEP_ITERATION` | `step`: the Step about to run | `BEFORE_EXEC`, then the Step Function (or Simple Step Function) of `step` |
 | `AFTER_TRANSIT` | `step`, and the decided Transition: `nextStep` (possibly `step` itself, null if terminal), `executeAt` | `AFTER_STEP_ITERATION` → … |
 | `AFTER_STEP_ITERATION` | as `AFTER_TRANSIT` | [`AFTER_STEP` of `step`] → the remaining delay → `BEFORE_STEP` of a different `nextStep` / `BEFORE_STEP_ITERATION` of the same Step / `AFTER_FLOW` if terminal |
 | `AFTER_STEP` | as `AFTER_TRANSIT`, but `nextStep` is never `step`: the Flow leaves the Step | the remaining delay → `BEFORE_STEP` of `nextStep` / `AFTER_FLOW` if terminal |
@@ -59,7 +60,7 @@ after that Event:
 BEFORE_FLOW            [BEFORE_FLOW]
 BEFORE_STEP            [BEFORE_STEP]
 BEFORE_STEP_ITERATION  [BEFORE_STEP_ITERATION]  <------+
-BEFORE_EXEC            [BEFORE_EXEC]                   |
+BEFORE_EXEC            (no checkpoint)                 |
   -- Step Function --                                  |
 AFTER_EXEC             (no checkpoint)                 |  same Step again
 BEFORE_TRANSIT         (no checkpoint)                 |  (after the delay)
@@ -73,14 +74,27 @@ BEFORE_STEP of the next Step ...  /  AFTER_FLOW [AFTER_FLOW]
 FLOW_EXCEPTION         [FLOW_EXCEPTION]   (anywhere)
 ```
 
-Notes:
+#### Not checkpoints
 
-- **No checkpoint between a Step Function and its Transit Function** (`AFTER_EXEC`, `BEFORE_TRANSIT`).
-  Resuming there needs the Step's return value (`@InRet`) or the exception a Transit Function catches
-  (`@InRetOrException`), which aren't part of the Flow state, and the rules for persisting them are
-  intentionally not declared. A Flow that stops there resumes from its previous save and runs the Step again.
-  (A Simple Step would only need its Transition there, but `AFTER_TRANSIT` follows right after, so nothing
-  is lost.)
+Three Events around the Step Function aren't checkpoints:
+
+- **`AFTER_EXEC` and `BEFORE_TRANSIT`**, between a Step Function and its Transit Function. Resuming there
+  needs the Step's return value (`@InRet`), or the exception a Transit Function catches
+  (`@InRetOrException`). They aren't part of the Flow state, and how to serialize them is undefined: the
+  rules for persisting them are intentionally not declared. A Flow that stops there resumes from its
+  previous save and runs the Step again. (A Simple Step would only need its Transition there, but
+  `AFTER_TRANSIT` follows right after, so nothing is lost.)
+- **`BEFORE_EXEC`**, right before the Step Function. It runs inside the Step's catching scope: like the Step
+  Function itself (and `AFTER_EXEC`), an exception there is passed to a Transit Function that catches
+  exceptions (`@InRetOrException`, see
+  [events.md](https://github.com/flower-org/flower/blob/master/docs/events.md)). So a failed save there
+  wouldn't stop the Flow: it would reach business error handling as if the Step had failed, and the Transit
+  Function could retry, take an error path or compensate, for an infrastructure error, with the Step never
+  run. A failed save must stop the Flow (see [Failed saves](#failed-saves)), which it does at every other
+  Event. `BEFORE_STEP_ITERATION`, right before it (only `BEFORE_EXEC`'s Event Functions run in between), is
+  the checkpoint to use instead.
+
+Notes:
 - **The iteration checkpoints are reached for every iteration**, including a Step that transitions to
   itself; `BEFORE_STEP` / `AFTER_STEP` only when the Flow enters / leaves a Step.
 - **The Transition's delay hasn't started** at `AFTER_TRANSIT`, `AFTER_STEP_ITERATION` and `AFTER_STEP`:
@@ -97,15 +111,16 @@ Notes:
 
 #### Which checkpoints are saved
 
-Any checkpoint can be saved; which ones are is the persistence layer's policy. A save closer to the next
-side effect means less work repeated on resume, at the cost of one more write. Default:
+Any checkpoint can be saved; which ones are is set per `PersistentFlower` (its `checkpoints` argument). A save
+closer to the next side effect means less work repeated on resume, at the cost of one more write. Default
+(`PersistentFlower.DEFAULT_CHECKPOINTS`):
 
 | `Checkpoint` | Saved | Why |
 |---|---|---|
 | `BEFORE_FLOW` | always | the Flow survives a crash before its first Step completes |
 | `AFTER_STEP_ITERATION` | always | the main save: the iteration's outcome and the decided Transition, before the delay |
 | `BEFORE_STEP_ITERATION` | per policy | records that the delay is over |
-| `BEFORE_STEP`, `BEFORE_EXEC`, `AFTER_TRANSIT`, `AFTER_STEP` | per policy, off by default | close to a neighbouring default save; saving them only spares re-running the Event Functions in between |
+| `BEFORE_STEP`, `AFTER_TRANSIT`, `AFTER_STEP` | per policy, off by default | close to a neighbouring default save; saving them only spares re-running the Event Functions in between |
 | `AFTER_FLOW`, `FLOW_EXCEPTION` | always | final records; attempted always, but not guaranteed, see [Saving](#saving-the-persistence-eventprofile) |
 
 #### Checkpoint data
@@ -163,19 +178,30 @@ any external side effects. So:
   checkpointed as usual.
 - A Flow failure is checkpointed as final `FLOW_EXCEPTION`; once that record is saved, the Flow isn't retried
   by other executors (if it isn't, see [Saving](#saving-the-persistence-eventprofile)).
-- **A failed save is not a Flow failure**, including a write rejected because another executor owns the
-  Flow (see [Fencing](#fencing)). It fails the Flow locally with `FlowPersistenceException`, but isn't saved
-  at `FLOW_EXCEPTION`: the Flow continues from its last record. See [Failed saves](#failed-saves).
+- **Persistence being unavailable is not a Flow failure**, including a write rejected because another
+  executor owns the Flow (see [Fencing](#fencing)). It fails the Flow locally with `FlowPersistenceException`,
+  but isn't saved at `FLOW_EXCEPTION`: the Flow continues from its last record. State that can't be
+  serialized is a bug, though, and a Flow failure (`FlowSerializationException`). See
+  [Failed saves](#failed-saves).
 
 ### Failed saves
 
-A save can fail: the store is unavailable, or rejects the write because another executor owns the Flow (see
-[Fencing](#fencing)). The save, a FINALIZER Event Function, then throws `FlowPersistenceException`
-(`com.flower.persistence`), which fails the Flow through the normal path: `FLOW_EXCEPTION` fires, and the
-local `FlowFuture` fails with it. There's no special engine outcome that stops a Flow without
-`FLOW_EXCEPTION`: its Event Functions may need to release resources, and skipping them would leak those.
+A save can fail in two different ways, and they're handled differently:
 
-The Flow itself hasn't failed, though. The store keeps its last good record, and the Flow is resumed from
+| | Store failure | Serialization failure |
+|---|---|---|
+| E.g. | the store is down, or rejects the write (another executor owns the Flow, see [Fencing](#fencing)) | a saved field holds a value its serializer can't handle; invalid persistence annotations |
+| Means | persistence is unavailable; the Flow itself is fine | a bug in the application |
+| Can a retry succeed? | yes, once the store is back | no: the same code reaches the same state and fails again, re-running every Step since the last checkpoint (and their side effects) each time |
+| Fails the Flow with | `FlowPersistenceException` | `FlowSerializationException` |
+| Then | the Flow continues from its last checkpoint, see below | a Flow failure like any other: at `FLOW_EXCEPTION` the Flow is marked failed in the store (`FlowStore.fail`, no serializer involved), so it's final and never resumed |
+
+Either way the save, a FINALIZER Event Function, fails the Flow through the normal path: `FLOW_EXCEPTION`
+fires, and the local `FlowFuture` fails with the exception. There's no special engine outcome that stops a
+Flow without `FLOW_EXCEPTION`: its Event Functions may need to release resources, and skipping them would leak
+those.
+
+The rest of this section is about store failures. The Flow itself hasn't failed in that case. The store keeps its last good record, and the Flow is resumed from
 it, here after a restart or on another executor. This holds for a failed save at any point:
 
 | Failed save | The store keeps | Resume |
@@ -196,15 +222,36 @@ it, here after a restart or on another executor. This holds for a failed save at
   fine. The store error may be transient, so that save could succeed, and versions don't prevent it: the
   failed save didn't advance the version.
 
-As a guard that doesn't depend on how the exception is wrapped, once a save fails the persistence layer
+As a guard that doesn't depend on how the exception is wrapped, once a store write fails the persistence layer
 marks the Flow as not savable on this executor, in memory, until its `FlowFuture` completes: any later save
 of it throws `FlowPersistenceException` without writing.
+
+A serialization failure doesn't mark the Flow as not savable, so its `FLOW_EXCEPTION` save still runs. Its
+state can't be serialized, so instead of a checkpoint it calls `FlowStore.fail(flowId, flowTypeName,
+expectedVersion, error)`: the store records the Flow as failed, with the error text, without any serializer.
+That works whatever broke: a value, invalid annotations, or the checkpoint serializer itself, which may have
+worked at earlier checkpoints. A failed Flow is final, like one saved at `FLOW_EXCEPTION`, and isn't resumed.
+If the store is down at that moment too, nothing is recorded, and the Flow's last checkpoint stays: that's a
+store failure, retried once the store is back (see "Attempt limit" in
+[Watching, eviction, and pick-up](#watching-eviction-and-pick-up)). Startup validation will catch invalid
+annotations earlier, but not values (e.g. an `Object` field holding something unserializable), so this runtime
+path stays.
 
 ### Entry point: `PersistentFlower`
 
 Persistence is added by wrapping the engine: `PersistentFlower implements FlowerEngine` wraps any
 `FlowerEngine` (e.g. `Flower`), delegating everything, and adds the persistence checks and behavior around
-it. Today it only delegates.
+it:
+
+```java
+FlowerEngine flower = new PersistentFlower(new Flower(), store);                  // DEFAULT_CHECKPOINTS
+FlowerEngine flower = new PersistentFlower(new Flower(), store, EnumSet.allOf(Checkpoint.class));
+```
+
+On creation it registers `PersistenceProfile` as a default EventProfile of the wrapped engine (so wrap it
+before initializing it: an initialized engine is rejected, since its Flows would run without being saved),
+with a state factory giving each Flow's profile state the engine's `PersistenceRuntime`: the store, and which
+checkpoints to save.
 
 All checks (planned, see below) run once, in `PersistentFlower.initialize()`, after the engine's: at
 startup, before any Flow runs, and after Flower has validated `@FlowType` and `@State`. They cover every
@@ -321,6 +368,9 @@ class Metrics { ... }                                                // fresh on
   initialized on creation (e.g. a `final Runtime runtime = new Runtime();` holder of runtime state, restored
   with `@Resumed`, see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
   `@Persistent`, or has no `@Persist` fields, is simply re-created on resume.
+- **`final` saved fields** are restored by reflection too, unless initialized with a compile-time constant
+  (e.g. `final String symbol = "BTC";`): Java inlines those where they're read, so code would keep seeing the
+  constant after a resume. Set them in a constructor instead.
 - **No-arg constructor.** The layer creates state objects itself and sets the saved fields by reflection,
   so `@Persistent` types need a no-arg constructor (it may be private), except EventProfiles registered with a
   state factory: they're created with `FlowerEngine.newEventProfileState(type)`, which uses the factory.
@@ -415,7 +465,9 @@ since `@StepInfo`, `@TransitionInfo` and `@FlowException` are each allowed only 
    not be changed by `NON_BLOCKING` Event Functions;
 4. returns the store's write as a future, which the Flow waits for; the write must not block Flower's
    scheduler threads;
-5. fails with `FlowPersistenceException` if the write fails, see [Failed saves](#failed-saves).
+5. fails with `FlowPersistenceException` if the store fails (persistence unavailable: the Flow continues
+   from its last checkpoint), or with `FlowSerializationException` if the state can't be serialized (a bug:
+   the Flow fails, and is marked failed in the store), see [Failed saves](#failed-saves).
 
 **A failing earlier `FINALIZER` skips the save.** An Event's `FINALIZER`s run one after another and stop at
 the first failure, so the save doesn't run if another `FINALIZER` of the same Event throws first. At most
@@ -435,7 +487,23 @@ through `FLOW_EXCEPTION` was accepted as the intended outcome (H3).
 
 ## Store SPI
 
-Implemented by the persistence module, with an in-memory implementation for tests. All methods are async:
+Implemented so far: a minimal `FlowStore` SPI, without ownership, implemented by the application (an
+in-memory one, `InMemoryFlowStore`, is in the tests):
+
+```java
+public interface FlowStore {
+  /** Saves the Flow's latest checkpoint if the stored version is expectedVersion (0: not saved yet). */
+  CompletableFuture<Long> save(String flowId, String flowTypeName, long expectedVersion, byte[] checkpoint);
+
+  /** Marks the Flow failed, for good, without a checkpoint: when its state can't be serialized. */
+  CompletableFuture<Long> fail(String flowId, String flowTypeName, long expectedVersion, String error);
+}
+```
+
+Reading Flows back is added with resume.
+
+The full SPI below, with executors and ownership, is the plan for the next phases. Implemented by the
+persistence module, with an in-memory implementation for tests. All methods are async:
 Flower Functions must not block the scheduler ([Flower's README](https://github.com/flower-org/flower/blob/master/README.md), "Blocked thread detection"). All time comparisons
 use the **store's clock** (e.g. database `now()`), never the executors' clocks.
 
@@ -540,6 +608,14 @@ Notes:
   pick-up claims it again when it's due. This is the "delayed Transitions the persistence layer can take
   over" item in Flower's `todo.txt`.
 - Load balancing is just "claim up to free capacity, with jitter"; running Flows aren't rebalanced.
+- **`executeAt` and clocks.** Today `executeAt` is the saving executor's `now()` plus the Transition's delay.
+  With several executors, it should follow the store's clock like every other time comparison: e.g. save
+  the remaining delay, and let the store stamp the save time, so `executeAt` = store's save time + delay.
+- **Attempt limit.** Each claim of a Flow counts as an attempt, stored with it, with backoff between attempts.
+  After N attempts without progress, the Flow is parked for a human instead of claimed again. A safety net
+  for deterministic failures the save can't recognise (e.g. a Step that always crashes the executor): each
+  attempt re-runs the work since the last checkpoint, side effects included. Serialization bugs don't need it:
+  they end the Flow as failed (see [Failed saves](#failed-saves)).
 
 ## Child Flows
 
@@ -561,9 +637,11 @@ wait for child Flows (validated in `initialize()`).
 ## Phases
 
 1. **Core hooks**: done (H4, H8-H12), except H5 and H13 (`usesEventBus`, needed by startup validation).
-2. **Persistence module, single executor**: state codec, startup validation, `FlowStore` SPI with an
-   in-memory store, the persistence EventProfile, resume on restart; tests that resume Flows from each saved
-   checkpoint and compare the outcome with an uninterrupted run. Then ownership and fencing.
+2. **Persistence module, single executor**: done: state codec, minimal `FlowStore` SPI (in-memory in tests),
+   the persistence EventProfile. Next: startup validation, resume on restart, with tests that resume Flows
+   from each saved checkpoint and compare the outcome with an uninterrupted run. Then ownership and fencing.
+   For resume, `PersistenceProfile` gets a `(PersistenceRuntime, long storeVersion)` constructor: the
+   resumed Flow's profile state starts at the stored version, so its next save is accepted.
 3. **Cluster**: heartbeats, watching, eviction, pick-up, self-fencing, graceful shutdown (H7).
    Tests with several `Flower` instances sharing an in-memory store, killing executors, and simulating
    pauses (zombie executors).

@@ -15,6 +15,10 @@ import java.lang.annotation.Target;
  * inherited from a superclass); anywhere else it's an error, which catches a forgotten {@link Persistent}.
  * Fields of a class that isn't persistent (e.g. an abstract base Flow with non-persistent subclasses too, or a
  * class from a library) are listed in the persistent subclass's {@link Persistent#persist()} instead.
+ *
+ * <p>{@code final} fields are restored too (by reflection), unless initialized with a compile-time constant
+ * (e.g. {@code final String symbol = "BTC";}): Java inlines those where they're read, so code would keep seeing
+ * the constant after a resume. Set {@code final} saved fields in a constructor instead.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
