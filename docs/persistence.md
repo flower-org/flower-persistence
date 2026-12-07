@@ -210,6 +210,17 @@ registered Flow (`FlowerEngine.getFlowTypes()`, including Flows registered as de
 engine was wrapped) and each Flow's effective EventProfiles (`FlowerEngine.getEventProfiles(flowType)`:
 listed, plus defaults, minus `@DisableEventProfiles`).
 
+The persistence EventProfile reaches the store and codecs through its state: `PersistentFlower` registers it
+with a state factory (`FlowerEngine.registerEventProfile(type, isDefault, factory)`), which gives each
+Flow's profile state a `@State final` reference to that engine's persistence runtime, read with `@In`. So
+several `PersistentFlower`s can run in one JVM (e.g. cluster tests), each with its own store, without static
+globals. On resume, the layer creates the profile state itself and passes it with
+`FlowResume.eventProfileState(...)`. Profiles it doesn't pass get a fresh state from the engine, through their
+factory if they have one. For a `@Persistent` profile, the layer creates the state it restores the saved
+fields into with `FlowerEngine.newEventProfileState(type)`, the way the engine does for a new Flow (its
+factory, or else its no-arg constructor), so the engine stays the only place that knows how to construct
+profile states, wherever the profile was registered.
+
 ### Restrictions on persistent Flows
 
 Validated by the persistence layer at startup (see [Annotations](#annotations)):
@@ -302,12 +313,13 @@ class Metrics { ... }                                                // fresh on
   }
   ```
 - **Fields without `@Persist` (and not listed in `persist`) are not saved.** After resume they hold whatever
-  the type's no-arg constructor sets, so they must be `@Nullable`, primitive, or initialized on creation (e.g. a
-  `final Runtime runtime = new Runtime();` holder of runtime state, restored with `@Resumed`, see
-  [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
+  the type's no-arg constructor (or state factory) sets, so they must be `@Nullable`, primitive, or
+  initialized on creation (e.g. a `final Runtime runtime = new Runtime();` holder of runtime state, restored
+  with `@Resumed`, see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
   `@Persistent`, or has no `@Persist` fields, is simply re-created on resume.
 - **No-arg constructor.** The layer creates state objects itself and sets the saved fields by reflection,
-  so `@Persistent` types need a no-arg constructor (it may be private). EventProfiles already need one.
+  so `@Persistent` types need a no-arg constructor (it may be private), except EventProfiles registered with a
+  state factory: they're created with `FlowerEngine.newEventProfileState(type)`, which uses the factory.
 - **Record keys:** `@FlowType(name)` / `@EventProfileContainer(name)` for types, `@State(name)` for fields,
   so renaming Java classes and fields doesn't break saved records. Since records are keyed by field,
   adding or removing fields needs no migration.

@@ -14,10 +14,10 @@ import java.lang.annotation.Target;
  *
  * <p>Only {@code @State} fields annotated with {@link Persist}, or listed in {@link #persist()}, are saved: the
  * type's own, and those inherited through {@code @FlowType(extendz)} (Flower's {@code @State} inheritance, not
- * Java's; EventProfiles inherit none). Other fields aren't: after a resume
- * they hold the value set by the type's no-arg constructor, so they must be {@code @Nullable}, primitive, or
- * initialized on creation (e.g. {@code final Runtime runtime = new Runtime();}, a holder of runtime state
- * restored with {@code @Resumed}).
+ * Java's; EventProfiles inherit none). Other fields aren't: after a resume they hold the value set by the type's
+ * no-arg constructor (or state factory), so they must be {@code @Nullable}, primitive, or initialized on creation
+ * (e.g. {@code final Runtime runtime = new Runtime();}, a holder of runtime state restored with
+ * {@code @Resumed}).
  *
  * <p>Required on a persisted Flow type. Optional on EventProfiles: an EventProfile without it (e.g. a metrics
  * profile, or one from a library) isn't saved, and gets fresh state on resume. {@link Persist} is allowed only in
@@ -30,7 +30,8 @@ import java.lang.annotation.Target;
  * {@link #persist()} is merged across all of them.
  *
  * <p>Persistent types need a no-arg constructor (it may be private): the persistence layer creates the
- * instance and sets the saved fields by reflection.
+ * instance and sets the saved fields by reflection. Except EventProfiles registered with a state factory:
+ * they're created with {@code FlowerEngine.newEventProfileState(type)}, which uses the factory.
  *
  * <p>These rules are validated by the persistence layer, not by the engine.
  */

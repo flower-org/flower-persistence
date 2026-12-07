@@ -6,6 +6,7 @@ import com.flower.conf.FlowResumer;
 import com.flower.conf.FlowerEngine;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * A {@link FlowerEngine} with persistence: wraps any engine (e.g. {@code com.flower.engine.Flower}) and adds
@@ -62,6 +63,17 @@ public class PersistentFlower implements FlowerEngine {
   @Override
   public void registerEventProfile(Class<?> eventProfileContainer, boolean isDefault) {
     engine.registerEventProfile(eventProfileContainer, isDefault);
+  }
+
+  @Override
+  public <P> void registerEventProfile(
+      Class<P> eventProfileContainer, boolean isDefault, Supplier<P> stateFactory) {
+    engine.registerEventProfile(eventProfileContainer, isDefault, stateFactory);
+  }
+
+  @Override
+  public <P> P newEventProfileState(Class<P> eventProfileContainer) {
+    return engine.newEventProfileState(eventProfileContainer);
   }
 
   @Override
