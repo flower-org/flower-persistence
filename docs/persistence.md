@@ -1,9 +1,10 @@
 # Flower Persistence - Design
 
-Status: draft, partially implemented. Done: in the [Flower](https://github.com/flower-org/flower) core, resume
-(H4, see [Core hooks](#core-hooks)) and the `@FlowState` / `@EventProfileStates` parameters a save reads the
-whole Flow with; in this module the annotations, `Checkpoint`, `FlowCheckpoint`, the
-JSON serializers and `FlowPersistenceException`. Not yet: saving, stores, ownership, cluster. See also the
+Status: draft, partially implemented. Done: most [Flower](https://github.com/flower-org/flower) core hooks
+this module needs (see [Core hooks](#core-hooks); open: H13 for startup validation, H5-H7 for later phases);
+in this module the annotations, `Checkpoint`,
+`FlowCheckpoint`, the JSON serializers, `FlowPersistenceException`, and a delegating `PersistentFlower`. Not
+yet: the state codec, startup validation, saving, stores, resume, ownership, cluster. See also the
 "Persistence" section in Flower's [todo.txt](https://github.com/flower-org/flower/blob/master/docs/todo.txt).
 
 ## Goals
@@ -105,7 +106,7 @@ side effect means less work repeated on resume, at the cost of one more write. D
 | `AFTER_STEP_ITERATION` | always | the main save: the iteration's outcome and the decided Transition, before the delay |
 | `BEFORE_STEP_ITERATION` | per policy | records that the delay is over |
 | `BEFORE_STEP`, `BEFORE_EXEC`, `AFTER_TRANSIT`, `AFTER_STEP` | per policy, off by default | close to a neighbouring default save; saving them only spares re-running the Event Functions in between |
-| `AFTER_FLOW`, `FLOW_EXCEPTION` | always | final records |
+| `AFTER_FLOW`, `FLOW_EXCEPTION` | always | final records; attempted always, but not guaranteed, see [Saving](#saving-the-persistence-eventprofile) |
 
 #### Checkpoint data
 
@@ -160,7 +161,8 @@ any external side effects. So:
 
 - A Step exception caught by a Transit Function (`@InRetOrException`) is a normal Transition, and is
   checkpointed as usual.
-- A Flow failure is checkpointed as final `FLOW_EXCEPTION`; it's not retried by other executors.
+- A Flow failure is checkpointed as final `FLOW_EXCEPTION`; once that record is saved, the Flow isn't retried
+  by other executors (if it isn't, see [Saving](#saving-the-persistence-eventprofile)).
 - **A failed save is not a Flow failure**, including a write rejected because another executor owns the
   Flow (see [Fencing](#fencing)). It fails the Flow locally with `FlowPersistenceException`, but isn't saved
   at `FLOW_EXCEPTION`: the Flow continues from its last record. See [Failed saves](#failed-saves).
@@ -244,7 +246,9 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
   `@DisableEventProfiles`) wouldn't be saved: `initialize()` fails by default. `PersistentFlower`'s
   `MissingPersistenceProfile` option (`FAIL` by default, or `WARN`) turns it into a warning, e.g. for a library
   Flow that can't be changed, which then runs without being saved;
-- no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart;
+- no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart. Checking it needs
+  an engine hook (e.g. `FlowerEngine.usesEventBus(flowType)`): the engine already resolves this, including
+  Steps, Transit Functions, inherited Steps and Global Function calls, and the validator shouldn't repeat it;
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
 - every executor that may pick the Flow up must run compatible code: Step names, state, and serializers.
@@ -372,61 +376,62 @@ These replace the old whole-object `StateSerializer` and the unused core stubs (
 
 ## Core hooks
 
-> **Superseded, to be rewritten.** Later decisions changed the split described in this section and the next
-> one: the engine only provides **resume**, and saving is done outside the engine by a common
-> `PersistenceProfile` (an EventProfile in `com.flower.persistence`) at the [Checkpoints](#checkpoints),
-> which are anchored to Events. There is no engine-side `FlowCheckpointer` (H2). The profile's save is a
-> `FINALIZER` with `finalizerPriority = LAST`, which reads the whole Flow with the engine's `@FlowState` (the
-> Flow's state object) and `@EventProfileStates` (all EventProfile states by class) parameters, both
-> `FINALIZER`-only. `@TransitionInfo` (next Step, terminal, delay) is available at every checkpoint that
-> holds a Transition: `AFTER_TRANSIT`, `AFTER_STEP_ITERATION` and `AFTER_STEP`. What else the engine needs
-> is open. A failed save needs nothing from the engine (H3): it fails the Flow through
-> `FLOW_EXCEPTION`, see [Failed saves](#failed-saves).
+What `flower` provides that this module builds on. Each is a general engine feature, not a persistence one:
+persistence concepts (checkpoints, stores, ownership) stay in this module.
 
-Minimal changes to `flower` that the persistence module builds on. Everything else stays outside the core.
-
-| # | Hook | Current state |
+| # | Hook | Status |
 |---|---|---|
-| H1 | ~~State serializers~~: not a core hook, serialization belongs to the persistence layer | core stubs removed; see [Serialization](#serialization) |
-| H2 | Checkpoint hook: the engine builds a `FlowCheckpoint` at the points above and passes it to a `FlowCheckpointer` (see below), awaiting its future | none |
-| H3 | ~~Abandon outcome: stop the Flow without `FLOW_EXCEPTION` events~~: not a core hook, skipping `FLOW_EXCEPTION` would leak resources | not needed: a failed save throws `FlowPersistenceException`, see [Failed saves](#failed-saves) |
-| H4 | Resume a Flow from a given point | done: `Flower.getFlowResumer(...).resume(FlowResume)` starts a Flow right after any `EventType`, with the `@Resumed` flag set; no `FLOW_RESUMED` Event yet |
+| H1 | ~~State serializers~~: not a core hook, serialization belongs to the persistence layer | removed from the core; see [Serialization](#serialization) |
+| H2 | ~~Engine checkpoint hook (`FlowCheckpointer`)~~: replaced by the persistence EventProfile, see [Saving](#saving-the-persistence-eventprofile) | not needed |
+| H3 | ~~Abandon outcome: stop the Flow without `FLOW_EXCEPTION` events~~: skipping `FLOW_EXCEPTION` would leak resources | not needed: a failed save throws `FlowPersistenceException`, see [Failed saves](#failed-saves) |
+| H4 | Resume a Flow right after any Event | done: `FlowerEngine.getFlowResumer(...).resume(FlowResume)`, with the `@Resumed` flag set; no `FLOW_RESUMED` Event |
 | H5 | `runFlow(flow, startupDelay)` / `runChildFlow(..., delay)` | throw `UnsupportedOperationException` |
 | H6 | Deterministic child `FlowId`s and `FlowRepoPrm.getFlowFuture` fallback to the store (see [Child Flows](#child-flows)) | random ids, in-memory futures only |
 | H7 | `Flower.shutdown(graceful)`: stop starting new Step iterations, let running ones reach their checkpoint | none |
+| H8 | Read the whole Flow in an Event Function | done: `@FlowState` (the Flow's state object) and `@EventProfileStates` (all EventProfile states by class), `FINALIZER`-only |
+| H9 | The decided Transition at checkpoints | done: `@TransitionInfo` at `AFTER_TRANSIT`, `AFTER_STEP_ITERATION` and `AFTER_STEP`; `Transition.stepName()`, `isTerminal()`, `delay()` |
+| H10 | Introspection for startup checks and resume | done: `FlowerEngine.getFlowTypes()`, `getEventProfiles(flowType)` |
+| H11 | Per-engine dependencies of EventProfiles | done: `registerEventProfile(type, isDefault, stateFactory)`, `newEventProfileState(type)` |
+| H12 | Wrapping the engine | done: the `FlowerEngine` interface, wrapped by `PersistentFlower` |
+| H13 | Whether a Flow type uses `@EventBus`, for the "no `@EventBus`" restriction (see [Restrictions](#restrictions-on-persistent-flows)) | needed, not done: e.g. `FlowerEngine.usesEventBus(flowType)` |
 
-### Why a checkpoint hook, and not an EventProfile
+### Saving: the persistence EventProfile
 
-The original idea (see the comments in Flower's `Concurrency.java`) was a persistence EventProfile with a `FINALIZER`
-Event Function, whose failure stops the Flow on this executor. It's close, but:
+Flows are saved by a persistence EventProfile, attached to every Flow as a default EventProfile and doing
+nothing for Flows that aren't `@Persistent`. Its saves are `FINALIZER` Event Functions with
+`finalizerPriority = EventFunction.LAST`, one per kind of checkpoint data (none, Step, Transition, error),
+since `@StepInfo`, `@TransitionInfo` and `@FlowException` are each allowed only in some Events. A save:
 
-- no existing EventType fires at the right boundary: `AFTER_TRANSIT` / `AFTER_STEP_ITERATION` fire before
-  the boundary, and EventProfile states changed after them would be missed;
-- the snapshot must include *all* EventProfile states after all their Event Functions ran; FINALIZERs had
-  no defined order, so another FINALIZER could run after the save. Now addressed: FINALIZERs run by
-  `finalizerPriority`, and a save can use `finalizerPriority = EventFunction.LAST`;
-- a FINALIZER failure fails the Flow and runs `FLOW_EXCEPTION`, which is wrong for a lost lease (H3). Now
-  addressed: that's the intended outcome, with `FlowPersistenceException`, see [Failed saves](#failed-saves);
-- Event Functions are static and see only their parameters; it would need a new `FlowCheckpoint` parameter
-  anyway. Now addressed: `@FlowState` and `@EventProfileStates` give a `FINALIZER` the whole Flow.
+1. runs once all other blocking Event Functions of its Event are done, including the other `FINALIZER`s, so
+   it sees all their state updates. Except `FINALIZER`s with the same `finalizerPriority = LAST`: ties run in
+   order of EventProfile name, so one may run after the save, and its updates wouldn't be saved. So EventProfiles
+   update their `@Persist` fields in `SYNCHRONIZED` Event Functions, or in `FINALIZER`s with a priority below
+   `LAST` (not validated: the engine doesn't list Event Functions);
+2. reads the Flow with `@FlowState`, `@EventProfileStates`, `@FlowInfo`, and `@StepInfo` / `@TransitionInfo`
+   / `@FlowException` depending on the checkpoint;
+3. serializes it to a `FlowCheckpoint` synchronously, in the function's body, so the snapshot is taken
+   before the Flow moves on to later Events and Steps. It isn't atomic against `NON_BLOCKING` Event
+   Functions, which may still be running: persisted data (`@Persist` fields, and whatever they refer to) must
+   not be changed by `NON_BLOCKING` Event Functions;
+4. returns the store's write as a future, which the Flow waits for; the write must not block Flower's
+   scheduler threads;
+5. fails with `FlowPersistenceException` if the write fails, see [Failed saves](#failed-saves).
 
-So the engine calls an engine-level hook, registered once per `Flower`:
+**A failing earlier `FINALIZER` skips the save.** An Event's `FINALIZER`s run one after another and stop at
+the first failure, so the save doesn't run if another `FINALIZER` of the same Event throws first. At most
+Events that failure fails the Flow, and the `FLOW_EXCEPTION` save then records it. But at `FLOW_EXCEPTION`
+itself, the Flow's failure isn't saved: the store keeps the previous checkpoint, and the Flow can be resumed
+and run again from there, as after a failed `FLOW_EXCEPTION` save. So `FLOW_EXCEPTION` cleanup and
+compensation belong in `BLOCKING` or `SYNCHRONIZED` Event Functions, whose failures are reported and don't skip
+`FINALIZER`s; not in `FINALIZER`s. Final records are therefore not guaranteed.
 
-```java
-public interface FlowCheckpointer {
-  /** Whether Flows of this type are persisted. Decided at initialize(). */
-  boolean isPersistent(Class<?> flowType);
+It reaches the store through its state, set by a state factory (H11), see
+[Entry point](#entry-point-persistentflower).
 
-  /**
-   * Persist the checkpoint. The Flow waits for the returned future. Must not block the caller.
-   * Fails with FlowPersistenceException if this executor no longer owns the Flow.
-   */
-  CompletableFuture<Void> checkpoint(FlowCheckpoint checkpoint);
-}
-```
-
-It still fits the event model: the engine fires a new `EventType.CHECKPOINT` right before calling the
-hook, so EventProfiles can update their own state (e.g. counters) that gets included in the snapshot.
+An engine-level checkpoint hook (H2) was the original design. It was dropped once the engine could provide
+what an EventProfile lacked: `FINALIZER` ordering (`finalizerPriority`), the whole Flow (H8), the Transition
+at the checkpoint Events (H9), and a per-engine context (H11); and once a failed save failing the Flow
+through `FLOW_EXCEPTION` was accepted as the intended outcome (H3).
 
 ## Store SPI
 
@@ -555,10 +560,10 @@ wait for child Flows (validated in `initialize()`).
 
 ## Phases
 
-1. **Core hooks H2-H5**, with a test `FlowCheckpointer` that records checkpoints, and tests that resume
-   Flows from each recorded checkpoint and compare the outcome with an uninterrupted run.
-2. **Persistence module, single executor**: `FlowStore` SPI, in-memory store, ownership and fencing,
-   resume on restart.
+1. **Core hooks**: done (H4, H8-H12), except H5 and H13 (`usesEventBus`, needed by startup validation).
+2. **Persistence module, single executor**: state codec, startup validation, `FlowStore` SPI with an
+   in-memory store, the persistence EventProfile, resume on restart; tests that resume Flows from each saved
+   checkpoint and compare the outcome with an uninterrupted run. Then ownership and fencing.
 3. **Cluster**: heartbeats, watching, eviction, pick-up, self-fencing, graceful shutdown (H7).
    Tests with several `Flower` instances sharing an in-memory store, killing executors, and simulating
    pauses (zombie executors).
