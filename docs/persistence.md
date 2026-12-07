@@ -198,11 +198,41 @@ As a guard that doesn't depend on how the exception is wrapped, once a save fail
 marks the Flow as not savable on this executor, in memory, until its `FlowFuture` completes: any later save
 of it throws `FlowPersistenceException` without writing.
 
+### Entry point: `PersistentFlower`
+
+Persistence is added by wrapping the engine: `PersistentFlower implements FlowerEngine` wraps any
+`FlowerEngine` (e.g. `Flower`), delegating everything, and adds the persistence checks and behavior around
+it. Today it only delegates.
+
+All checks (planned, see below) run once, in `PersistentFlower.initialize()`, after the engine's: at
+startup, before any Flow runs, and after Flower has validated `@FlowType` and `@State`. They cover every
+registered Flow (`FlowerEngine.getFlowTypes()`, including Flows registered as dependencies, or before the
+engine was wrapped) and each Flow's effective EventProfiles (`FlowerEngine.getEventProfiles(flowType)`:
+listed, plus defaults, minus `@DisableEventProfiles`).
+
 ### Restrictions on persistent Flows
 
-Validated by the persistence layer for `@Persistent` Flow types (see [Annotations](#annotations)):
+Validated by the persistence layer at startup (see [Annotations](#annotations)):
 
-- the annotation rules below hold for the Flow type and every `@Persistent` EventProfile attached to it;
+- stray `@Persist`, i.e. in a class that isn't `@Persistent`: checked on every registered Flow and every
+  EventProfile attached to one, persistent or not, and in all their Java superclasses, since that's what a
+  forgotten `@Persistent` looks like;
+- `@Persist` or `@Persistent` on a Java superclass outside Flower's `@State` inheritance is an error: for a
+  Flow, a superclass that isn't on its `@FlowType(extendz)` chain (e.g. a forgotten `extendz`); for an
+  EventProfile, any superclass, since EventProfiles inherit no `@State`. Flower ignores such fields, so they
+  would silently not be saved;
+- the other annotation rules below: on `@Persistent` Flow types, and `@Persistent` EventProfiles attached to
+  them;
+- saved fields follow Flower's `@State` inheritance, not Java's: a Flow inherits `@State` fields only
+  through `@FlowType(extendz = ...)`, and an EventProfile inherits none (Flower reads only its declared
+  fields). On a `@Persistent` Flow, a `@State` name that shadows a parent's is an error, since records are
+  keyed by `@State` name;
+- `abstract` Flow types (e.g. a base Flow registered through `extendz`) are never instantiated or run, so
+  they skip the no-arg constructor and missing-persistence-EventProfile checks;
+- a `@Persistent` Flow without the persistence EventProfile attached (e.g. disabled with
+  `@DisableEventProfiles`) wouldn't be saved: `initialize()` fails by default. `PersistentFlower`'s
+  `MissingPersistenceProfile` option (`FAIL` by default, or `WARN`) turns it into a warning, e.g. for a library
+  Flow that can't be changed, which then runs without being saved;
 - no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart;
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
@@ -230,16 +260,49 @@ class OrderFlow {
 class Metrics { ... }                                                // fresh on resume
 ```
 
-- **`@Persistent(int version = 1, serializer = JsonStateSerializer.class)`** (`com.flower.persistence.anno`)
+- **`@Persistent(int version = 1, serializer = <inherited, else JsonStateSerializer>)`** (`com.flower.persistence.anno`)
   on a Flow or EventProfile type, `@Inherited`. A Flow without it can't be persisted, and persisting it
   throws. EventProfiles are optional: one without it (e.g. a metrics profile, or a profile from a library)
   isn't saved, and gets fresh state on resume; `@Persistent` is needed only to save its `@Persist` fields.
-  `serializer` is the type's `StateSerializer`, see [Serialization](#serialization).
+  `serializer` is the type's `StateSerializer`, see [Serialization](#serialization); when not set, it's
+  inherited from the closest `@Persistent` superclass that sets one, or `JsonStateSerializer`.
 - **`@Persist(serializer = ...)`** on a `@State` field: the field is saved, with the given `FieldSerializer`
-  (default: `JsonFieldSerializer`). `@Persist` on a field without `@State`, or in a type without
-  `@Persistent`, is an error.
-- **Fields without `@Persist` are not saved.** After resume they hold whatever the type's no-arg
-  constructor sets, so they must be `@Nullable`, primitive, or initialized on creation (e.g. a
+  (default: `JsonFieldSerializer`). `@Persist` on a field without `@State` is an error, and so is `@Persist`
+  in a class that isn't `@Persistent` (directly, or inherited from a superclass): that catches a forgotten
+  `@Persistent`.
+- **`@Persistent(persist = {@PersistField(name = ..., serializer = ...)})`**: more fields to save, by
+  `@State` name, of the type or inherited through `@FlowType(extendz)`; non-static only; same effect as
+  `@Persist` on the field. For fields
+  of a superclass that isn't `@Persistent`, so can't use `@Persist`: e.g. an abstract base Flow with both
+  persistent and non-persistent subclasses, or a base class from a library. A field named twice (in one
+  `persist`, across the class chain, or also `@Persist`) is an error.
+
+  ```java
+  @FlowType(firstStep = "PLACE_ORDER")
+  abstract class OrderFlowBase {                                    // not @Persistent, no @Persist
+    @State String symbol;
+  }
+
+  @FlowType(extendz = OrderFlowBase.class)
+  @Persistent(persist = {@PersistField(name = "symbol")})
+  class PersistentOrderFlow extends OrderFlowBase { ... }
+
+  @FlowType(extendz = OrderFlowBase.class)
+  class TransientOrderFlow extends OrderFlowBase { ... }            // not saved
+  ```
+- **A subclass can declare its own `@Persistent`**, e.g. to bump `version`: `version` comes from the closest
+  `@Persistent` class in the chain, `serializer` from the closest one that sets it, and `persist` is merged
+  across all of them (Java's `@Inherited` alone would drop the parent's `persist` and `serializer`).
+
+  ```java
+  @FlowType(extendz = PersistentOrderFlow.class)
+  @Persistent(version = 2)                                          // still saves symbol, from the parent
+  class LimitOrderFlow extends PersistentOrderFlow {
+    @State @Persist BigDecimal limitPrice;
+  }
+  ```
+- **Fields without `@Persist` (and not listed in `persist`) are not saved.** After resume they hold whatever
+  the type's no-arg constructor sets, so they must be `@Nullable`, primitive, or initialized on creation (e.g. a
   `final Runtime runtime = new Runtime();` holder of runtime state, restored with `@Resumed`, see
   [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
   `@Persistent`, or has no `@Persist` fields, is simply re-created on resume.

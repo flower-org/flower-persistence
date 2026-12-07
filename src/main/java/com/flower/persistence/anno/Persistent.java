@@ -12,14 +12,22 @@ import java.lang.annotation.Target;
 /**
  * Marks a Flow type or an EventProfile type as persistable. Types without it can't be persisted.
  *
- * <p>Only {@code @State} fields annotated with {@link Persist} are saved. Other fields aren't: after a resume
+ * <p>Only {@code @State} fields annotated with {@link Persist}, or listed in {@link #persist()}, are saved: the
+ * type's own, and those inherited through {@code @FlowType(extendz)} (Flower's {@code @State} inheritance, not
+ * Java's; EventProfiles inherit none). Other fields aren't: after a resume
  * they hold the value set by the type's no-arg constructor, so they must be {@code @Nullable}, primitive, or
  * initialized on creation (e.g. {@code final Runtime runtime = new Runtime();}, a holder of runtime state
  * restored with {@code @Resumed}).
  *
  * <p>Required on a persisted Flow type. Optional on EventProfiles: an EventProfile without it (e.g. a metrics
- * profile, or one from a library) isn't saved, and gets fresh state on resume. {@link Persist} fields in a type
- * without it are an error.
+ * profile, or one from a library) isn't saved, and gets fresh state on resume. {@link Persist} is allowed only in
+ * a class that is {@code @Persistent} (directly, or inherited from a superclass). So an abstract base Flow with
+ * both persistent and non-persistent subclasses doesn't use {@link Persist}: its persistent subclasses list the
+ * base's fields in {@link #persist()}.
+ *
+ * <p>A subclass may declare its own {@code @Persistent}: {@link #version()} comes from the closest
+ * {@code @Persistent} class in the chain, {@link #serializer()} from the closest one that sets it, and
+ * {@link #persist()} is merged across all of them.
  *
  * <p>Persistent types need a no-arg constructor (it may be private): the persistence layer creates the
  * instance and sets the saved fields by reflection.
@@ -43,7 +51,25 @@ public @interface Persistent {
    * Serializer of the type's state, and of checkpoints if the type is a Flow. Must have a no-arg
    * constructor (it may be private); instances are shared, so serializers must be stateless.
    *
-   * @return state serializer class
+   * <p>The default, {@code StateSerializer.class} itself, means "not set": the serializer is inherited from the
+   * closest {@code @Persistent} superclass that sets one, or {@link JsonStateSerializer} if none does. So a
+   * subclass declaring {@code @Persistent} (e.g. to set {@link #persist()}) keeps its parent's serializer.
+   *
+   * @return state serializer class, or {@code StateSerializer.class} - not set
    */
-  Class<? extends StateSerializer> serializer() default JsonStateSerializer.class;
+  Class<? extends StateSerializer> serializer() default StateSerializer.class;
+
+  /**
+   * More {@code @State} fields to save, by {@code @State} name: for fields inherited from a superclass that
+   * isn't {@code @Persistent}, so can't use {@link Persist}. Each must name a non-static {@code @State} field
+   * of the type, or inherited through {@code @FlowType(extendz)}, that isn't already {@link Persist}.
+   *
+   * <p>Merged across the class chain: when a subclass declares its own {@code @Persistent} (e.g. to bump
+   * {@link #version()}), the {@code persist} entries of every {@code @Persistent} class in the chain are
+   * collected, so the parent's entries aren't lost. A field named twice, in one array or across the chain, is
+   * an error.
+   *
+   * @return fields to save, besides the {@link Persist} ones
+   */
+  PersistField[] persist() default {};
 }
