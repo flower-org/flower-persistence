@@ -151,7 +151,13 @@ the given state, EventProfile states, step, Transition and FlowId (see [Flower's
 an Event boundary"). The persistence layer then:
 
 1. Deserializes Flow state and EventProfile states. EventProfiles that aren't `@Persistent`, or have no
-   `@Persist` fields, get fresh instances (the engine does that for EventProfile states not given).
+   `@Persist` fields, get fresh instances (the engine does that for EventProfile states not given), and so
+   do EventProfiles attached now but not in the record. A saved state for an EventProfile no longer attached
+   to the Flow (`FlowerEngine.getEventProfiles(flowType)`), e.g. after an `@EventProfiles` or default
+   EventProfile change, would be rejected by the engine, which accepts only attached EventProfiles in
+   `FlowResume`. So the layer checks this first: by default the resume fails, and the Flow is left orphaned
+   and reported, like an unknown `step`; an option (like `MissingPersistenceProfile`) drops the stale state
+   with a warning instead.
 2. Calls `resume` with `FlowResume.after(checkpoint.at().eventType(), state)`, the restored `FlowId`, `step`,
    and for checkpoints with a Transition, the Transition to `nextStep` (or terminal) with the remaining delay
    `max(0, executeAt - now)`.
