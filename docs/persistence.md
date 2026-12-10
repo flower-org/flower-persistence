@@ -257,7 +257,7 @@ All checks (planned, see below) run once, in `PersistentFlower.initialize()`, af
 startup, before any Flow runs, and after Flower has validated `@FlowType` and `@State`. They cover every
 registered Flow (`FlowerEngine.getFlowTypes()`, including Flows registered as dependencies, or before the
 engine was wrapped) and each Flow's effective EventProfiles (`FlowerEngine.getEventProfiles(flowType)`:
-listed, plus defaults, minus `@DisableEventProfiles`).
+defaults, minus `@DisableDefaultEventProfiles`, plus listed).
 
 The persistence EventProfile reaches the store and codecs through its state: `PersistentFlower` registers it
 with a state factory (`FlowerEngine.registerEventProfile(type, isDefault, factory)`), which gives each
@@ -290,7 +290,7 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
 - `abstract` Flow types (e.g. a base Flow registered through `extendz`) are never instantiated or run, so
   they skip the no-arg constructor and missing-persistence-EventProfile checks;
 - a `@Persistent` Flow without the persistence EventProfile attached (e.g. disabled with
-  `@DisableEventProfiles`) wouldn't be saved: `initialize()` fails by default. `PersistentFlower`'s
+  `@DisableDefaultEventProfiles`) wouldn't be saved: `initialize()` fails by default. `PersistentFlower`'s
   `MissingPersistenceProfile` option (`FAIL` by default, or `WARN`) turns it into a warning, e.g. for a library
   Flow that can't be changed, which then runs without being saved;
 - no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart. Checking it needs
