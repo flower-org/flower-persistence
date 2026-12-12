@@ -168,10 +168,12 @@ an Event boundary"). The persistence layer then:
    and for checkpoints with a Transition, the Transition to `nextStep` (or terminal) with the remaining delay
    `max(0, executeAt - now)`.
 3. Possibly fires a `FLOW_RESUMED` Event first, so profiles can re-create transient resources. Not in the
-   engine yet: `resume` is a pure continuation. Instead, a resumed Flow has its `@Resumed` flag
-   (`ResumedPrm`) set: its Step and Transit Functions re-create runtime state with `restore(...)`, which
-   runs once and clears the flag on success (see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md), "Flower engine parameters"). EventProfiles
-   don't get the flag.
+   engine yet: `resume` is a pure continuation. Instead, every execution, fresh or resumed, starts with no
+   runtime state set up: its Step and Transit Functions set it up with `@RuntimeStateSetup`
+   (`RuntimeStateSetupPrm.ensure(...)`, optionally per key), which runs once per execution and is retried
+   after a failure, the same way after a resume as in a normal run; `wasResumed()` tells them which one it is
+   (see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md), "Flower engine
+   parameters"). EventProfiles don't get it.
 
 ### At-least-once
 
@@ -227,7 +229,7 @@ it, here after a restart or on another executor. This holds for a failed save at
 `FlowPersistenceException.isCause(flowException)`, which also checks causes and suppressed exceptions:
 
 - **local cleanup** (connections, subscriptions, caches) runs anyway: this executor's resources must be
-  released either way, and the executor that resumes the Flow re-creates its own (see `@Resumed`);
+  released either way, and the executor that resumes the Flow sets up its own (see `@RuntimeStateSetup`);
 - **business compensation** (e.g. cancelling orders) **and outcome reporting** ("Flow failed" alerts,
   failure metrics) are skipped: the Flow continues elsewhere;
 - **the persistence layer doesn't save `FLOW_EXCEPTION`.** A `FLOW_EXCEPTION` record would end a Flow that's
@@ -409,7 +411,7 @@ class Metrics { ... }                                                // fresh on
   an explicit non-default policy (see
   [Dependency Injection and restored state](#dependency-injection-and-restored-state)). Unsaved fields must
   therefore be `@Nullable`, primitive, `@State(init = Init.INJECTED)`, or initialized on creation (e.g. a
-  `final Runtime runtime = new Runtime();` holder of per-Flow runtime state, restored with `@Resumed`, see
+  `final Runtime runtime = new Runtime();` holder of per-Flow runtime state, set up with `@RuntimeStateSetup`, see
   [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
   `@Persistent`, or has no `@Persist` fields, is simply re-created on resume.
 - **`final` saved fields** are restored by reflection too, unless initialized with a compile-time constant
@@ -478,7 +480,7 @@ persistence concepts (checkpoints, stores, ownership) stay in this module.
 | H1 | ~~State serializers~~: not a core hook, serialization belongs to the persistence layer | removed from the core; see [Serialization](#serialization) |
 | H2 | ~~Engine checkpoint hook (`FlowCheckpointer`)~~: replaced by the persistence EventProfile, see [Saving](#saving-the-persistence-eventprofile) | not needed |
 | H3 | ~~Abandon outcome: stop the Flow without `FLOW_EXCEPTION` events~~: skipping `FLOW_EXCEPTION` would leak resources | not needed: a failed save throws `FlowPersistenceException`, see [Failed saves](#failed-saves) |
-| H4 | Resume a Flow right after any Event | done: `FlowerEngine.getFlowResumer(...).resume(FlowResume)`, with the `@Resumed` flag set; no `FLOW_RESUMED` Event |
+| H4 | Resume a Flow right after any Event | done: `FlowerEngine.getFlowResumer(...).resume(FlowResume)`; runtime state is set up with `@RuntimeStateSetup` (`wasResumed()` is true); no `FLOW_RESUMED` Event |
 | H5 | `runFlow(flow, startupDelay)` / `runChildFlow(..., delay)` | throw `UnsupportedOperationException` |
 | H6 | Deterministic child `FlowId`s and `FlowRepoPrm.getFlowFuture` fallback to the store (see [Child Flows](#child-flows)) | random ids, in-memory futures only |
 | H7 | `Flower.shutdown(graceful)`: stop starting new Step iterations, let running ones reach their checkpoint | none |

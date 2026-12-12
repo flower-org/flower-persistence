@@ -19,7 +19,7 @@ import java.lang.annotation.Target;
  * {@code @State(init = Init.INJECTED)} fields, which should be left {@code null} for Dependency Injection to
  * fill when execution resumes — so they must be {@code @Nullable}, primitive, {@code @State(init =
  * Init.INJECTED)}, or initialized on creation (e.g. {@code final Runtime runtime = new Runtime();}, a holder of
- * per-Flow runtime state restored with {@code @Resumed}).
+ * per-Flow runtime state set up with {@code @RuntimeStateSetup}).
  *
  * <p>Required on a persisted Flow type. Optional on EventProfiles: an EventProfile without it (e.g. a metrics
  * profile, or one from a library) isn't saved, and gets fresh state on resume. {@link Persist} is allowed only in
