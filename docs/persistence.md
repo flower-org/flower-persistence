@@ -150,14 +150,20 @@ Resuming a checkpoint replays exactly what a live run would do next. The engine 
 the given state, EventProfile states, step, Transition and FlowId (see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md), "Resuming a Flow from
 an Event boundary"). The persistence layer then:
 
-1. Deserializes Flow state and EventProfile states. EventProfiles that aren't `@Persistent`, or have no
+1. Restores Flow state and EventProfile states. Saved EventProfile states are serialized and keyed by
+   EventProfile name, while `FlowResume.eventProfileState(...)` takes live instances, so before deserializing
+   any of them the layer matches the saved names against the names of the EventProfiles attached to the Flow
+   now (`FlowerEngine.getEventProfiles(flowType)`). A saved name that matches none, e.g. the EventProfile was
+   removed from the Flow by an `@EventProfiles` or default EventProfile change (and, registered only through
+   `registerFlowWithDependencies`, isn't registered anymore), or its class was deleted, is never deserialized:
+   there may be no class to resolve, and its bytes may not fit the class's current schema. The layer applies
+   the engine's setting, `FlowerEngine.getUnattachedEventProfileStates()`, to it: with `FAIL` (default) the
+   resume fails, and the Flow is left orphaned and reported, like an unknown `step`; with `WARN` the saved
+   state is skipped, with a warning on `UnattachedEventProfileStates.LOGGER`, and the Flow resumes. Only states
+   of attached EventProfiles are deserialized and passed to `resume`, so the engine's own check (for
+   hand-made `FlowResume`s) never fires for them. EventProfiles that aren't `@Persistent`, or have no
    `@Persist` fields, get fresh instances (the engine does that for EventProfile states not given), and so
-   do EventProfiles attached now but not in the record. A saved state for an EventProfile no longer attached
-   to the Flow (`FlowerEngine.getEventProfiles(flowType)`), e.g. after an `@EventProfiles` or default
-   EventProfile change, would be rejected by the engine, which accepts only attached EventProfiles in
-   `FlowResume`. So the layer checks this first: by default the resume fails, and the Flow is left orphaned
-   and reported, like an unknown `step`; an option (like `MissingPersistenceProfile`) drops the stale state
-   with a warning instead.
+   do EventProfiles attached now but not in the record.
 2. Calls `resume` with `FlowResume.after(checkpoint.at().eventType(), state)`, the restored `FlowId`, `step`,
    and for checkpoints with a Transition, the Transition to `nextStep` (or terminal) with the remaining delay
    `max(0, executeAt - now)`.

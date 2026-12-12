@@ -4,6 +4,7 @@ import com.flower.conf.EventExceptionHandler;
 import com.flower.conf.FlowExec;
 import com.flower.conf.FlowResumer;
 import com.flower.conf.FlowerEngine;
+import com.flower.conf.UnattachedEventProfileStates;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Objects;
@@ -96,6 +97,16 @@ public class PersistentFlower implements FlowerEngine {
   @Override
   public void setEventExceptionHandler(EventExceptionHandler handler) {
     engine.setEventExceptionHandler(handler);
+  }
+
+  @Override
+  public void setUnattachedEventProfileStates(UnattachedEventProfileStates policy) {
+    engine.setUnattachedEventProfileStates(policy);
+  }
+
+  @Override
+  public UnattachedEventProfileStates getUnattachedEventProfileStates() {
+    return engine.getUnattachedEventProfileStates();
   }
 
   @Override

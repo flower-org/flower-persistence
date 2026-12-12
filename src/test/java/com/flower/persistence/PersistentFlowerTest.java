@@ -14,6 +14,7 @@ import com.flower.anno.params.common.Out;
 import com.flower.anno.params.transit.Terminal;
 import com.flower.conf.OutPrm;
 import com.flower.conf.Transition;
+import com.flower.conf.UnattachedEventProfileStates;
 import com.flower.engine.Flower;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -50,6 +51,21 @@ public class PersistentFlowerTest {
       assertEquals(Set.of(Profile.class, PersistenceProfile.class), persistentFlower.getEventProfiles(TestFlow.class));
       TestFlow result = persistentFlower.getFlowExec(TestFlow.class).runFlow(new TestFlow()).getFuture().get();
       assertEquals("done", result.result);
+    } finally {
+      persistentFlower.shutdownScheduler();
+    }
+  }
+
+  @Test
+  void delegatesUnattachedEventProfileStatesToTheWrappedEngine() {
+    Flower flower = new Flower();
+    PersistentFlower persistentFlower = new PersistentFlower(flower, new InMemoryFlowStore());
+    try {
+      assertEquals(UnattachedEventProfileStates.FAIL, persistentFlower.getUnattachedEventProfileStates());
+      persistentFlower.setUnattachedEventProfileStates(UnattachedEventProfileStates.WARN);
+      assertEquals(UnattachedEventProfileStates.WARN, flower.getUnattachedEventProfileStates());
+      flower.setUnattachedEventProfileStates(UnattachedEventProfileStates.FAIL);
+      assertEquals(UnattachedEventProfileStates.FAIL, persistentFlower.getUnattachedEventProfileStates());
     } finally {
       persistentFlower.shutdownScheduler();
     }
