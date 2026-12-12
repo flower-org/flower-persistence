@@ -1,9 +1,12 @@
 package com.flower.persistence;
 
+import com.flower.anno.di.DisableDefaultDependencyInjection;
+import com.flower.anno.di.Inject;
 import com.flower.anno.event.Concurrency;
 import com.flower.anno.event.EventFunction;
 import com.flower.anno.event.EventProfileContainer;
 import com.flower.anno.event.EventType;
+import com.flower.anno.flow.Init;
 import com.flower.anno.flow.State;
 import com.flower.anno.params.common.In;
 import com.flower.anno.params.events.EventInfo;
@@ -21,6 +24,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,8 +34,9 @@ import javax.annotation.Nullable;
 
 /**
  * Saves {@link com.flower.persistence.anno.Persistent} Flows at their {@link Checkpoint}s. Registered by
- * {@link PersistentFlower} as a default EventProfile, with a state factory that gives each Flow's state the
- * engine's {@link PersistenceRuntime}; it does nothing for Flows that aren't {@code @Persistent}.
+ * {@link PersistentFlower} as a default EventProfile; it does nothing for Flows that aren't {@code @Persistent}.
+ * The store and checkpoints are injected from the engine's {@link PersistenceDependencies} (Flower's Dependency
+ * Injection), only from it: default DI profiles are disabled, so the application's can't collide with them.
  *
  * <p>Each save is a FINALIZER with {@code finalizerPriority = LAST}, so it runs after all other blocking Event
  * Functions of its Event. It reads the whole Flow ({@code @FlowState}, {@code @EventProfileStates}), serializes
@@ -53,13 +58,18 @@ import javax.annotation.Nullable;
  * <p>See docs/persistence.md, "Saving: the persistence EventProfile" and "Failed saves".
  */
 @EventProfileContainer(name = PersistenceProfile.NAME)
+@Inject(PersistenceDependencies.class)
+@DisableDefaultDependencyInjection(all = true)
+@SuppressWarnings("NullAway.Init")
 public final class PersistenceProfile {
   /** EventProfile name. */
   public static final String NAME = "flower.Persistence";
 
+  /** Where Flows are saved; injected, not Flow data. */
+  @State(init = Init.INJECTED) FlowStore flowStore;
 
-  /** The engine's persistence runtime; not Flow data. */
-  @State final PersistenceRuntime runtime;
+  /** Which checkpoints are saved; injected, not Flow data. */
+  @State(init = Init.INJECTED) Set<Checkpoint> checkpoints;
 
   /** Store version of this Flow's last save; 0 - not saved yet. */
   @State final AtomicLong storeVersion = new AtomicLong();
@@ -67,9 +77,7 @@ public final class PersistenceProfile {
   /** Set when the store fails to save this Flow: it isn't saved again on this executor. */
   @State final AtomicBoolean notSavable = new AtomicBoolean();
 
-  PersistenceProfile(PersistenceRuntime runtime) {
-    this.runtime = Objects.requireNonNull(runtime);
-  }
+  PersistenceProfile() {}
 
   // ---------------- Saves, one per kind of checkpoint data ----------------
 
@@ -82,11 +90,12 @@ public final class PersistenceProfile {
       @FlowInfo FlowInfoPrm flow,
       @FlowState Object flowState,
       @EventProfileStates Map<Class<?>, Object> eventProfileStates,
-      @In PersistenceRuntime runtime,
+      @In FlowStore flowStore,
+      @In Set<Checkpoint> checkpoints,
       @In AtomicLong storeVersion,
       @In AtomicBoolean notSavable) {
     return save(
-        event, flow, flowState, eventProfileStates, runtime, storeVersion, notSavable,
+        event, flow, flowState, eventProfileStates, flowStore, checkpoints, storeVersion, notSavable,
         (parts) -> event == EventType.BEFORE_FLOW
             ? FlowCheckpoint.beforeFlow(parts.flowId, parts.flowState, parts.eventProfileStates)
             : FlowCheckpoint.afterFlow(parts.flowId, parts.flowState, parts.eventProfileStates),
@@ -103,11 +112,12 @@ public final class PersistenceProfile {
       @StepInfo StepInfoPrm step,
       @FlowState Object flowState,
       @EventProfileStates Map<Class<?>, Object> eventProfileStates,
-      @In PersistenceRuntime runtime,
+      @In FlowStore flowStore,
+      @In Set<Checkpoint> checkpoints,
       @In AtomicLong storeVersion,
       @In AtomicBoolean notSavable) {
     return save(
-        event, flow, flowState, eventProfileStates, runtime, storeVersion, notSavable,
+        event, flow, flowState, eventProfileStates, flowStore, checkpoints, storeVersion, notSavable,
         (parts) -> FlowCheckpoint.atStep(
             parts.at, parts.flowId, step.stepName(), parts.flowState, parts.eventProfileStates),
         null);
@@ -124,11 +134,12 @@ public final class PersistenceProfile {
       @TransitionInfo Transition transition,
       @FlowState Object flowState,
       @EventProfileStates Map<Class<?>, Object> eventProfileStates,
-      @In PersistenceRuntime runtime,
+      @In FlowStore flowStore,
+      @In Set<Checkpoint> checkpoints,
       @In AtomicLong storeVersion,
       @In AtomicBoolean notSavable) {
     return save(
-        event, flow, flowState, eventProfileStates, runtime, storeVersion, notSavable,
+        event, flow, flowState, eventProfileStates, flowStore, checkpoints, storeVersion, notSavable,
         (parts) -> FlowCheckpoint.withTransition(
             parts.at,
             parts.flowId,
@@ -150,7 +161,8 @@ public final class PersistenceProfile {
       @FlowException Throwable flowException,
       @FlowState Object flowState,
       @EventProfileStates Map<Class<?>, Object> eventProfileStates,
-      @In PersistenceRuntime runtime,
+      @In FlowStore flowStore,
+      @In Set<Checkpoint> checkpoints,
       @In AtomicLong storeVersion,
       @In AtomicBoolean notSavable) {
     // Persistence unavailable isn't a Flow failure: the Flow continues from its last good checkpoint
@@ -159,7 +171,7 @@ public final class PersistenceProfile {
     }
     // Any other failure, a FlowSerializationException included, is final; saved without state if need be
     return save(
-        event, flow, flowState, eventProfileStates, runtime, storeVersion, notSavable,
+        event, flow, flowState, eventProfileStates, flowStore, checkpoints, storeVersion, notSavable,
         (parts) -> FlowCheckpoint.flowException(
             parts.flowId, flowException.toString(), parts.flowState, parts.eventProfileStates),
         flowException);
@@ -197,13 +209,14 @@ public final class PersistenceProfile {
       FlowInfoPrm flow,
       Object flowState,
       Map<Class<?>, Object> eventProfileStates,
-      PersistenceRuntime runtime,
+      FlowStore flowStore,
+      Set<Checkpoint> checkpoints,
       AtomicLong storeVersion,
       AtomicBoolean notSavable,
       Function<Parts, FlowCheckpoint> checkpoint,
       @Nullable Throwable failure) {
     Checkpoint at = Objects.requireNonNull(Checkpoint.of(event), () -> "Not a checkpoint: " + event);
-    if (!runtime.saves(at)) {
+    if (!checkpoints.contains(at)) {
       return CompletableFuture.completedFuture(null);
     }
     PersistentStateMapping flowMapping = null;
@@ -263,8 +276,8 @@ public final class PersistenceProfile {
     try {
       write =
           bytes != null
-              ? runtime.store().save(flowId, flow.flowName(), expectedVersion, bytes)
-              : runtime.store().fail(flowId, flow.flowName(), expectedVersion, Objects.requireNonNull(failedWith));
+              ? flowStore.save(flowId, flow.flowName(), expectedVersion, bytes)
+              : flowStore.fail(flowId, flow.flowName(), expectedVersion, Objects.requireNonNull(failedWith));
     } catch (RuntimeException e) {
       write = CompletableFuture.failedFuture(e);
     }

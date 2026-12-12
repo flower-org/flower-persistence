@@ -28,7 +28,8 @@ for registration, restoration and preset-value policies.
 
 The `com.flower.persistence` package: `@Persistent` / `@Persist` / `@PersistField` annotations, `Checkpoint`,
 `FlowCheckpoint`, state serializers and their default JSON implementations, `PersistentFlower` and
-`PersistenceProfile`, and the `FlowStore` SPI (implemented by the application; an in-memory one is in the
+`PersistenceProfile` (the saving EventProfile), `PersistenceDependencies` (its Dependency Injection profile: store
+and checkpoints), and the `FlowStore` SPI (implemented by the application; an in-memory one is in the
 tests). Resume and ownership aren't implemented yet.
 
 Depends on `flower`; the `flower` core never references this module.

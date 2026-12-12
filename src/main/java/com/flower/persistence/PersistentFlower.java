@@ -13,14 +13,19 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * A {@link FlowerEngine} with persistence: wraps any engine (e.g. {@code com.flower.engine.Flower}) and adds
- * persistence on top, delegating everything else.
+ * A {@link FlowerEngine} with persistence: wraps any engine (e.g. {@code com.flower.engine.Flower}), delegating
+ * everything to it. Persistence itself is built from core Flower features, registered on the wrapped engine on
+ * creation (so wrap it before initializing it):
  *
- * <p>Saves {@link com.flower.persistence.anno.Persistent} Flows to a {@link FlowStore} at the configured
- * {@link Checkpoint}s: on creation, it registers {@link PersistenceProfile} as a default EventProfile of the
- * wrapped engine, so wrap the engine before initializing it.
+ * <ul>
+ *   <li>{@link PersistenceDependencies}, a Dependency Injection profile: the {@link FlowStore}, and which {@link
+ *       Checkpoint}s to save;
+ *   <li>{@link PersistenceProfile}, a default EventProfile, injected with them: saves {@link
+ *       com.flower.persistence.anno.Persistent} Flows at those checkpoints.
+ * </ul>
  *
- * <p>Planned (see docs/persistence.md):
+ * <p>Its own logic is only validating the persistence annotations, in {@link #initialize}. Planned (see
+ * docs/persistence.md):
  *
  * <ul>
  *   <li>{@link #initialize}: after the engine's, validate every registered Flow ({@link #getFlowTypes}) and
@@ -44,7 +49,7 @@ public class PersistentFlower implements FlowerEngine {
               Checkpoint.FLOW_EXCEPTION));
 
   private final FlowerEngine engine;
-  private final PersistenceRuntime runtime;
+  private final PersistenceDependencies dependencies;
 
   /**
    * Saves at {@link #DEFAULT_CHECKPOINTS}.
@@ -60,34 +65,20 @@ public class PersistentFlower implements FlowerEngine {
    * @param engine the engine to add persistence to; not initialized yet
    * @param store where Flows are saved
    * @param checkpoints which checkpoints to save, any of them
-   * @throws IllegalStateException if {@code engine} is already initialized: {@link PersistenceProfile} couldn't
-   *     be attached to its Flows anymore, and they'd run without being saved
+   * @throws IllegalStateException if {@code engine} is already initialized: the engine rejects DI profiles then,
+   *     and its Flows would run without being saved
    */
   public PersistentFlower(FlowerEngine engine, FlowStore store, Set<Checkpoint> checkpoints) {
     this.engine = Objects.requireNonNull(engine);
-    if (isInitialized(engine)) {
-      throw new IllegalStateException(
-          "Wrap the engine in PersistentFlower before initializing it: Flows of an initialized engine can't get "
-              + "the persistence EventProfile anymore, and would run without being saved");
-    }
-    this.runtime = new PersistenceRuntime(store, checkpoints);
-    PersistenceRuntime profileRuntime = runtime;
-    engine.registerEventProfile(PersistenceProfile.class, true, () -> new PersistenceProfile(profileRuntime));
-  }
-
-  /** {@link FlowerEngine#getFlowTypes()} fails with IllegalStateException until the engine is initialized. */
-  static boolean isInitialized(FlowerEngine engine) {
-    try {
-      engine.getFlowTypes();
-      return true;
-    } catch (IllegalStateException e) {
-      return false;
-    }
+    this.dependencies = new PersistenceDependencies(store, checkpoints);
+    // DI profile first: PersistenceProfile's injected fields are resolved when it's registered
+    engine.registerDependencyInjectionProfile(PersistenceDependencies.class, dependencies);
+    engine.registerEventProfile(PersistenceProfile.class, true);
   }
 
   /** The store and checkpoints Flows are saved with. */
-  public PersistenceRuntime runtime() {
-    return runtime;
+  public PersistenceDependencies dependencies() {
+    return dependencies;
   }
 
   /** The wrapped engine. */

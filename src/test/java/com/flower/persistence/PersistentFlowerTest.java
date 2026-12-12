@@ -5,11 +5,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.flower.anno.di.DependencyInjectionProfile;
+import com.flower.anno.di.DependencyInjectionState;
+import com.flower.anno.di.DisableDefaultDependencyInjection;
+import com.flower.anno.di.Inject;
 import com.flower.anno.event.EventProfileContainer;
 import com.flower.anno.event.EventProfiles;
 import com.flower.anno.flow.FlowType;
+import com.flower.anno.flow.Init;
 import com.flower.anno.flow.State;
 import com.flower.anno.functions.SimpleStepFunction;
+import com.flower.anno.params.common.In;
 import com.flower.anno.params.common.Out;
 import com.flower.anno.params.transit.Terminal;
 import com.flower.conf.OutPrm;
@@ -36,6 +42,47 @@ public class PersistentFlowerTest {
   @EventProfileContainer(name = "PersistentFlowerTestProfile")
   static class Profile {
     public Profile() {}
+  }
+
+  /** An application's default DI profile, providing a dependency named like PersistenceProfile's. */
+  @DependencyInjectionProfile
+  interface AppDeps {
+    @DependencyInjectionState
+    String getFlowStore();
+  }
+
+  @FlowType(firstStep = "first")
+  @Inject(PersistenceDependencies.class)
+  @DisableDefaultDependencyInjection(AppDeps.class)
+  static class StoreReadingFlow {
+    @State(init = Init.INJECTED) FlowStore flowStore;
+    @State @Nullable FlowStore seen;
+
+    @SimpleStepFunction
+    static Transition first(@In FlowStore flowStore, @Out OutPrm<FlowStore> seen, @Terminal Transition end) {
+      seen.setOutValue(flowStore);
+      return end;
+    }
+  }
+
+  @Test
+  void persistenceDependencies_areInjectedOnlyWhereAttached() throws Exception {
+    InMemoryFlowStore store = new InMemoryFlowStore();
+    PersistentFlower persistentFlower = new PersistentFlower(new Flower(), store);
+    try {
+      // PersistenceProfile disables default DI profiles, so this one's "flowStore" doesn't collide with its own
+      persistentFlower.registerDependencyInjectionProfile(AppDeps.class, () -> "not a store", true);
+      persistentFlower.registerFlow(TestFlow.class, StoreReadingFlow.class);
+      persistentFlower.registerEventProfile(Profile.class);
+      persistentFlower.initialize();
+
+      assertSame(store, persistentFlower.dependencies().getFlowStore());
+      StoreReadingFlow result =
+          persistentFlower.getFlowExec(StoreReadingFlow.class).runFlow(new StoreReadingFlow()).getFuture().get();
+      assertSame(store, result.seen);
+    } finally {
+      persistentFlower.shutdownScheduler();
+    }
   }
 
   @Test
@@ -80,7 +127,7 @@ public class PersistentFlowerTest {
       flower.initialize();
       IllegalStateException e =
           assertThrows(IllegalStateException.class, () -> new PersistentFlower(flower, new InMemoryFlowStore()));
-      assertTrue(e.getMessage().contains("before initializing it"), e.getMessage());
+      assertTrue(e.getMessage().contains("before initialize()"), e.getMessage());
     } finally {
       flower.shutdownScheduler();
     }

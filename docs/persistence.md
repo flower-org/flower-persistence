@@ -262,10 +262,18 @@ FlowerEngine flower = new PersistentFlower(new Flower(), store);                
 FlowerEngine flower = new PersistentFlower(new Flower(), store, EnumSet.allOf(Checkpoint.class));
 ```
 
-On creation it registers `PersistenceProfile` as a default EventProfile of the wrapped engine (so wrap it
-before initializing it: an initialized engine is rejected, since its Flows would run without being saved),
-with a state factory giving each Flow's profile state the engine's `PersistenceRuntime`: the store, and which
-checkpoints to save.
+Persistence is built from core Flower features, which `PersistentFlower` registers on the wrapped engine on
+creation, with the engine's own API:
+
+1. `PersistenceDependencies`, a [Dependency Injection](#dependency-injection-and-restored-state) profile
+   (not a default one), providing `flowStore` (the `FlowStore`) and `checkpoints` (which `Checkpoint`s to
+   save);
+2. `PersistenceProfile`, a default EventProfile (see [Saving](#saving-the-persistence-eventprofile)), which
+   `@Inject`s them.
+
+So wrap the engine before initializing it: an initialized engine rejects the DI profile, and its Flows would
+run without being saved. Apart from delegating, `PersistentFlower`'s own logic is only the startup validation
+of the persistence annotations.
 
 All checks (planned, see below) run once, in `PersistentFlower.initialize()`, after the engine's: at
 startup, before any Flow runs, and after Flower has validated `@FlowType` and `@State`. They cover every
@@ -273,13 +281,15 @@ registered Flow (`FlowerEngine.getFlowTypes()`, including Flows registered as de
 engine was wrapped) and each Flow's effective EventProfiles (`FlowerEngine.getEventProfiles(flowType)`:
 defaults, minus `@DisableDefaultEventProfiles`, plus listed).
 
-The persistence EventProfile reaches the store and codecs through its state: `PersistentFlower` registers it
-with a state factory (`FlowerEngine.registerEventProfile(type, isDefault, factory)`), which gives each
-Flow's profile state a `@State final` reference to that engine's persistence runtime, read with `@In`. So
-several `PersistentFlower`s can run in one JVM (e.g. cluster tests), each with its own store, without static
-globals. On resume, the layer creates the profile state itself and passes it with
-`FlowResume.eventProfileState(...)`. Profiles it doesn't pass get a fresh state from the engine, through their
-factory if they have one. For a `@Persistent` profile, the layer creates the state it restores the saved
+The persistence EventProfile reaches the store through Dependency Injection: `@Inject(PersistenceDependencies.class)`
+fills its `@State(init = Init.INJECTED)` `flowStore` and `checkpoints` fields, read with `@In`. It also has
+`@DisableDefaultDependencyInjection(all = true)`, so the application's default DI profiles can't collide with
+its fields (e.g. one also providing a `flowStore`). DI profiles are per engine, so several `PersistentFlower`s
+can run in one JVM (e.g. cluster tests), each with its own store, without static globals. Flows may
+`@Inject(PersistenceDependencies.class)` too, e.g. to read the store. On resume, the layer creates the profile
+state itself (`newEventProfileState`, injected fields left null), restores its bookkeeping, and passes it with
+`FlowResume.eventProfileState(...)`; DI injects supplied states too, so the store is filled in as for a new
+Flow. Profiles it doesn't pass get a fresh state from the engine, through their factory if they have one. For a `@Persistent` profile, the layer creates the state it restores the saved
 fields into with `FlowerEngine.newEventProfileState(type)`, the way the engine does for a new Flow (its
 factory, or else its no-arg constructor), so the engine stays the only place that knows how to construct
 profile states, wherever the profile was registered.
@@ -487,7 +497,7 @@ persistence concepts (checkpoints, stores, ownership) stay in this module.
 | H8 | Read the whole Flow in an Event Function | done: `@FlowState` (the Flow's state object) and `@EventProfileStates` (all EventProfile states by class), `FINALIZER`-only |
 | H9 | The decided Transition at checkpoints | done: `@TransitionInfo` at `AFTER_TRANSIT`, `AFTER_STEP_ITERATION` and `AFTER_STEP`; `Transition.stepName()`, `isTerminal()`, `delay()` |
 | H10 | Introspection for startup checks and resume | done: `FlowerEngine.getFlowTypes()`, `getEventProfiles(flowType)` |
-| H11 | Per-engine dependencies of EventProfiles | done: `registerEventProfile(type, isDefault, stateFactory)`, `newEventProfileState(type)` |
+| H11 | Per-engine dependencies of EventProfiles | done: Dependency Injection (`registerDependencyInjectionProfile`, `@Inject`), used by `PersistenceProfile`; also `registerEventProfile(type, isDefault, stateFactory)`, `newEventProfileState(type)` |
 | H12 | Wrapping the engine | done: the `FlowerEngine` interface, wrapped by `PersistentFlower` |
 | H13 | Whether a Flow type uses `@EventBus`, for the "no `@EventBus`" restriction (see [Restrictions](#restrictions-on-persistent-flows)) | needed, not done: e.g. `FlowerEngine.usesEventBus(flowType)` |
 
@@ -523,7 +533,7 @@ and run again from there, as after a failed `FLOW_EXCEPTION` save. So `FLOW_EXCE
 compensation belong in `BLOCKING` or `SYNCHRONIZED` Event Functions, whose failures are reported and don't skip
 `FINALIZER`s; not in `FINALIZER`s. Final records are therefore not guaranteed.
 
-It reaches the store through its state, set by a state factory (H11), see
+It reaches the store through Dependency Injection (`PersistenceDependencies`), see
 [Entry point](#entry-point-persistentflower).
 
 An engine-level checkpoint hook (H2) was the original design. It was dropped once the engine could provide
@@ -686,8 +696,8 @@ wait for child Flows (validated in `initialize()`).
 2. **Persistence module, single executor**: done: state codec, minimal `FlowStore` SPI (in-memory in tests),
    the persistence EventProfile. Next: startup validation, resume on restart, with tests that resume Flows
    from each saved checkpoint and compare the outcome with an uninterrupted run. Then ownership and fencing.
-   For resume, `PersistenceProfile` gets a `(PersistenceRuntime, long storeVersion)` constructor: the
-   resumed Flow's profile state starts at the stored version, so its next save is accepted.
+   For resume, the layer sets the restored `PersistenceProfile` state's store version before passing it to
+   `FlowResume` (DI then injects the store): the resumed Flow's next save is accepted.
 3. **Cluster**: heartbeats, watching, eviction, pick-up, self-fencing, graceful shutdown (H7).
    Tests with several `Flower` instances sharing an in-memory store, killing executors, and simulating
    pauses (zombie executors).
