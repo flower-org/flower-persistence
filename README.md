@@ -19,6 +19,13 @@ class OrderFlow {
 }
 ```
 
+For shared application dependencies, use Flower's
+[Dependency Injection](https://github.com/flower-org/flower/blob/master/docs/dependency-injection.md).
+Register DI profile instances before the Flows and EventProfiles that use them, and mark dependency fields
+`@State(init = Init.INJECTED)`, without `@Persist`. See
+[Dependency Injection and restored state](docs/persistence.md#dependency-injection-and-restored-state)
+for registration, restoration and preset-value policies.
+
 The `com.flower.persistence` package: `@Persistent` / `@Persist` / `@PersistField` annotations, `Checkpoint`,
 `FlowCheckpoint`, state serializers and their default JSON implementations, `PersistentFlower` and
 `PersistenceProfile`, and the `FlowStore` SPI (implemented by the application; an in-memory one is in the

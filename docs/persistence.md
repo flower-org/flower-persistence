@@ -282,6 +282,30 @@ fields into with `FlowerEngine.newEventProfileState(type)`, the way the engine d
 factory, or else its no-arg constructor), so the engine stays the only place that knows how to construct
 profile states, wherever the profile was registered.
 
+### Dependency Injection and restored state
+
+Flower's [Dependency Injection](https://github.com/flower-org/flower/blob/master/docs/dependency-injection.md)
+keeps application-managed dependencies separate from saved data. `PersistentFlower` delegates
+`registerDependencyInjectionProfile` and `setPresetInjectedFields` to its wrapped engine: register DI instances
+before registering the Flows and EventProfiles that use them, on every engine that may resume them.
+
+`@State(init = Init.INJECTED)` fields of Flows and EventProfiles can't be saved with `@Persist` or
+`@Persistent(persist)`. The standard state mapping doesn't write or clear them during restoration.
+Construct restored states with these fields null, restore the saved data, then pass the states to
+`FlowResume`: execution-time injection supplies dependencies from the receiving engine.
+`newEventProfileState(type)` only constructs a profile state; it doesn't inject it.
+
+A constructor, state factory or custom state-restoration code that sets an injected field leaves a preset
+value (`StateSerializer` converts `StateRecord` / `FlowCheckpoint` data to and from bytes; it doesn't construct
+Flow or EventProfile instances).
+The default `PresetInjectedFields.FAIL` rejects it; `PREFER_PRESET` keeps it and `PREFER_INJECTED` replaces it.
+These policies don't bypass registration-time provider validation. Core resumes after `AFTER_FLOW` or
+`FLOW_EXCEPTION` run no execution or injection; they represent already finished Flows.
+
+If injection fails while a Flow is being created, its future fails before any Events run. In particular,
+`PersistenceProfile` can't record a new checkpoint or failure in that attempt. DI getters must return
+externally managed dependencies, not acquire per-Flow resources requiring cleanup.
+
 ### Restrictions on persistent Flows
 
 Validated by the persistence layer at startup (see [Annotations](#annotations)):
@@ -311,9 +335,9 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
 - `@State(init = Init.INJECTED)` fields (Flower's Dependency Injection) can't be saved, with `@Persist` or
-  `@Persistent(persist)`: they're resources, not state, and are injected again on resume. A custom
-  `StateSerializer` must leave them null, or the resumed Flow fails under the engine's default
-  `PresetInjectedFields.FAIL`;
+  `@Persistent(persist)`: they're resources, not state, and are injected again on resume. Constructors, state
+  factories and any custom state-restoration code must leave them null, unless a non-default
+  `PresetInjectedFields` policy is configured;
 - every executor that may pick the Flow up must run compatible code: Step names, state, and serializers.
   Unknown `flowTypeName` / `step` on resume fails the resume, and the Flow is left orphaned and reported.
   `@Persistent(version)` lets the layer detect records written by other code versions.
@@ -380,9 +404,13 @@ class Metrics { ... }                                                // fresh on
   }
   ```
 - **Fields without `@Persist` (and not listed in `persist`) are not saved.** After resume they hold whatever
-  the type's no-arg constructor (or state factory) sets, so they must be `@Nullable`, primitive, or
-  initialized on creation (e.g. a `final Runtime runtime = new Runtime();` holder of runtime state, restored
-  with `@Resumed`, see [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
+  the type's no-arg constructor (or state factory) sets — except `@State(init = Init.INJECTED)` fields, which
+  constructors and factories should leave `null` for DI to fill when execution resumes. Preset values require
+  an explicit non-default policy (see
+  [Dependency Injection and restored state](#dependency-injection-and-restored-state)). Unsaved fields must
+  therefore be `@Nullable`, primitive, `@State(init = Init.INJECTED)`, or initialized on creation (e.g. a
+  `final Runtime runtime = new Runtime();` holder of per-Flow runtime state, restored with `@Resumed`, see
+  [Flower's README](https://github.com/flower-org/flower/blob/master/README.md)). An EventProfile that isn't
   `@Persistent`, or has no `@Persist` fields, is simply re-created on resume.
 - **`final` saved fields** are restored by reflection too, unless initialized with a compile-time constant
   (e.g. `final String symbol = "BTC";`): Java inlines those where they're read, so code would keep seeing the

@@ -11,8 +11,9 @@ import java.lang.annotation.Target;
 /**
  * Marks a {@code @State} field of a {@link Persistent} type as saved. Fields without it aren't saved.
  *
- * <p>Allowed only on non-static {@code @State} fields, in a class that is {@link Persistent} (directly, or
- * inherited from a superclass); anywhere else it's an error, which catches a forgotten {@link Persistent}.
+ * <p>Allowed only on non-static, non-{@code @State(init = Init.INJECTED)} {@code @State} fields, in a class
+ * that is {@link Persistent} (directly, or inherited from a superclass); anywhere else it's an error, which
+ * catches a forgotten {@link Persistent}.
  * Fields of a class that isn't persistent (e.g. an abstract base Flow with non-persistent subclasses too, or a
  * class from a library) are listed in the persistent subclass's {@link Persistent#persist()} instead.
  *

@@ -17,8 +17,9 @@ import java.lang.annotation.Target;
 @Target({})
 public @interface PersistField {
   /**
-   * The field's {@code @State} name: a non-static {@code @State} field of the type, or inherited through
-   * {@code @FlowType(extendz)} (Flower's {@code @State} inheritance, not Java's).
+   * The field's {@code @State} name: a non-static, non-{@code @State(init = Init.INJECTED)} {@code @State}
+   * field of the type, or inherited through {@code @FlowType(extendz)} (Flower's {@code @State} inheritance,
+   * not Java's).
    *
    * @return {@code @State} name of the field
    */

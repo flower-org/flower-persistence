@@ -14,10 +14,12 @@ import java.lang.annotation.Target;
  *
  * <p>Only {@code @State} fields annotated with {@link Persist}, or listed in {@link #persist()}, are saved: the
  * type's own, and those inherited through {@code @FlowType(extendz)} (Flower's {@code @State} inheritance, not
- * Java's; EventProfiles inherit none). Other fields aren't: after a resume they hold the value set by the type's
- * no-arg constructor (or state factory), so they must be {@code @Nullable}, primitive, or initialized on creation
- * (e.g. {@code final Runtime runtime = new Runtime();}, a holder of runtime state restored with
- * {@code @Resumed}).
+ * Java's; EventProfiles inherit none). {@code @State(init = Init.INJECTED)} fields can't be saved. Unsaved
+ * fields hold after resume whatever the type's no-arg constructor (or state factory) sets — except
+ * {@code @State(init = Init.INJECTED)} fields, which should be left {@code null} for Dependency Injection to
+ * fill when execution resumes — so they must be {@code @Nullable}, primitive, {@code @State(init =
+ * Init.INJECTED)}, or initialized on creation (e.g. {@code final Runtime runtime = new Runtime();}, a holder of
+ * per-Flow runtime state restored with {@code @Resumed}).
  *
  * <p>Required on a persisted Flow type. Optional on EventProfiles: an EventProfile without it (e.g. a metrics
  * profile, or one from a library) isn't saved, and gets fresh state on resume. {@link Persist} is allowed only in
@@ -62,8 +64,9 @@ public @interface Persistent {
 
   /**
    * More {@code @State} fields to save, by {@code @State} name: for fields inherited from a superclass that
-   * isn't {@code @Persistent}, so can't use {@link Persist}. Each must name a non-static {@code @State} field
-   * of the type, or inherited through {@code @FlowType(extendz)}, that isn't already {@link Persist}.
+   * isn't {@code @Persistent}, so can't use {@link Persist}. Each must name a non-static, non-{@code
+   * @State(init = Init.INJECTED)} {@code @State} field of the type, or inherited through
+   * {@code @FlowType(extendz)}, that isn't already {@link Persist}.
    *
    * <p>Merged across the class chain: when a subclass declares its own {@code @Persistent} (e.g. to bump
    * {@link #version()}), the {@code persist} entries of every {@code @Persistent} class in the chain are
