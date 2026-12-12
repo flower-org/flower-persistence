@@ -4,6 +4,7 @@ import com.flower.conf.EventExceptionHandler;
 import com.flower.conf.FlowExec;
 import com.flower.conf.FlowResumer;
 import com.flower.conf.FlowerEngine;
+import com.flower.conf.PresetInjectedFields;
 import com.flower.conf.UnattachedEventProfileStates;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -107,6 +108,26 @@ public class PersistentFlower implements FlowerEngine {
   @Override
   public UnattachedEventProfileStates getUnattachedEventProfileStates() {
     return engine.getUnattachedEventProfileStates();
+  }
+
+  @Override
+  public void setPresetInjectedFields(PresetInjectedFields policy) {
+    engine.setPresetInjectedFields(policy);
+  }
+
+  @Override
+  public PresetInjectedFields getPresetInjectedFields() {
+    return engine.getPresetInjectedFields();
+  }
+
+  @Override
+  public <P> void registerDependencyInjectionProfile(Class<P> type, P instance, boolean isDefault) {
+    engine.registerDependencyInjectionProfile(type, instance, isDefault);
+  }
+
+  @Override
+  public void registerDependencyInjectionProfile(Object instance, boolean isDefault) {
+    engine.registerDependencyInjectionProfile(instance, isDefault);
   }
 
   @Override

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.flower.anno.event.EventProfileContainer;
 import com.flower.anno.flow.FlowType;
+import com.flower.anno.flow.Init;
 import com.flower.anno.flow.State;
 import com.flower.persistence.anno.Persist;
 import com.flower.persistence.anno.PersistField;
@@ -167,6 +168,15 @@ public class PersistentStateMappingTest {
   }
 
   @Test
+  void injectedFieldsAreRejected() {
+    IllegalStateException e =
+        assertThrows(IllegalStateException.class, () -> PersistentStateMapping.of(PT_PersistInjectedFlow.class));
+    assertTrue(e.getMessage().contains("is @State(init = INJECTED)"), e.getMessage());
+    e = assertThrows(IllegalStateException.class, () -> PersistentStateMapping.of(PT_ListedInjectedFlow.class));
+    assertTrue(e.getMessage().contains("is @State(init = INJECTED)"), e.getMessage());
+  }
+
+  @Test
   void finalFieldsAreRestored() {
     PersistentStateMapping mapping = PersistentStateMapping.of(PT_FinalFieldFlow.class);
     StateRecord record = mapping.capture(new PT_FinalFieldFlow("ETH", List.of("a", "b")));
@@ -286,6 +296,18 @@ class PT_StaticPersistFlow {
 
 @Persistent
 class PT_NotAFlowOrProfile {}
+
+@FlowType(firstStep = "first")
+@Persistent
+class PT_PersistInjectedFlow {
+  @State(init = Init.INJECTED) @Persist Object client;
+}
+
+@FlowType(firstStep = "first")
+@Persistent(persist = @PersistField(name = "client"))
+class PT_ListedInjectedFlow {
+  @State(init = Init.INJECTED) Object client;
+}
 
 @FlowType(firstStep = "first")
 @Persistent

@@ -310,6 +310,10 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
   Steps, Transit Functions, inherited Steps and Global Function calls, and the validator shouldn't repeat it;
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
+- `@State(init = Init.INJECTED)` fields (Flower's Dependency Injection) can't be saved, with `@Persist` or
+  `@Persistent(persist)`: they're resources, not state, and are injected again on resume. A custom
+  `StateSerializer` must leave them null, or the resumed Flow fails under the engine's default
+  `PresetInjectedFields.FAIL`;
 - every executor that may pick the Flow up must run compatible code: Step names, state, and serializers.
   Unknown `flowTypeName` / `step` on resume fails the resume, and the Flow is left orphaned and reported.
   `@Persistent(version)` lets the layer detect records written by other code versions.

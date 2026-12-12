@@ -2,6 +2,7 @@ package com.flower.persistence;
 
 import com.flower.anno.event.EventProfileContainer;
 import com.flower.anno.flow.FlowType;
+import com.flower.anno.flow.Init;
 import com.flower.anno.flow.State;
 import com.flower.persistence.anno.Persist;
 import com.flower.persistence.anno.PersistField;
@@ -298,6 +299,14 @@ public final class PersistentStateMapping {
     if (Modifier.isStatic(field.getModifiers())) {
       throw new IllegalStateException(
           String.format("Saved field [%s] of [%s] can't be static", name, type.getName()));
+    }
+    State state = field.getAnnotation(State.class);
+    if (state != null && state.init() == Init.INJECTED) {
+      throw new IllegalStateException(
+          String.format(
+              "Saved field [%s] of [%s] is @State(init = INJECTED): injected dependencies are resources, not "
+                  + "state, and are injected again on resume",
+              name, type.getName()));
     }
     field.setAccessible(true);
     // Generic fields of a base class (T, List<T>) resolved against the concrete class
