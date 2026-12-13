@@ -98,7 +98,7 @@ public class PersistentStateMappingTest {
     assertEquals(List.of("extra", "base"), type.fieldNames());
   }
 
-  /** The codec follows Flower: the child's field wins. The startup validator will reject this on @Persistent Flows. */
+  /** The codec follows Flower: the child's field wins. PersistenceValidator rejects this at startup. */
   @Test
   void childStateNamesShadowTheParents() {
     PersistentStateMapping type = PersistentStateMapping.of(PT_ShadowingChildFlow.class);

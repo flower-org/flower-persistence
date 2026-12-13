@@ -20,6 +20,7 @@ import com.flower.anno.params.common.Out;
 import com.flower.anno.params.transit.StepRef;
 import com.flower.anno.params.transit.Terminal;
 import com.flower.conf.FlowFuture;
+import com.flower.conf.FlowerEngine;
 import com.flower.conf.InOutPrm;
 import com.flower.conf.OutPrm;
 import com.flower.conf.Transition;
@@ -79,11 +80,12 @@ public class PersistenceProfileTest {
     }
   }
 
-  static void withFlower(RecordingStore store, Set<Checkpoint> checkpoints, Consumer<PersistentFlower> test) {
-    PersistentFlower flower = new PersistentFlower(new Flower(), store, checkpoints);
+  static void withFlower(RecordingStore store, Set<Checkpoint> checkpoints, Consumer<FlowerEngine> test) {
+    FlowerEngine flower = new Flower();
     try {
+      FlowerPersistence.install(flower, store, checkpoints);
       flower.registerFlow(
-          PP_OrderFlow.class, PP_PlainFlow.class, PP_FailingFlow.class, PP_InvalidFlow.class, PP_BadValueFlow.class,
+          PP_OrderFlow.class, PP_PlainFlow.class, PP_FailingFlow.class, PP_BadValueFlow.class,
           PP_BrokenSerializerFlow.class);
       flower.registerEventProfile(PP_Counter.class);
       flower.registerEventProfile(PP_Metrics.class);
@@ -94,7 +96,7 @@ public class PersistenceProfileTest {
     }
   }
 
-  static <T> FlowFuture<T> run(PersistentFlower flower, Class<T> type, T flow) {
+  static <T> FlowFuture<T> run(FlowerEngine flower, Class<T> type, T flow) {
     return flower.getFlowExec(type).runFlow(flow);
   }
 
@@ -105,7 +107,7 @@ public class PersistenceProfileTest {
   @Test
   void savesAtTheDefaultCheckpoints() {
     RecordingStore store = new RecordingStore(0);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
       FlowFuture<PP_OrderFlow> future = run(flower, PP_OrderFlow.class, new PP_OrderFlow());
       join(future);
 
@@ -178,7 +180,7 @@ public class PersistenceProfileTest {
   @Test
   void aFailedFlowIsSavedAtFlowException() {
     RecordingStore store = new RecordingStore(0);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
       FlowFuture<PP_FailingFlow> future = run(flower, PP_FailingFlow.class, new PP_FailingFlow());
       assertThrows(ExecutionException.class, () -> future.getFuture().get());
 
@@ -190,7 +192,7 @@ public class PersistenceProfileTest {
   @Test
   void aFailedSaveFailsTheFlowAndIsNotSavedAsAFailure() {
     RecordingStore store = new RecordingStore(2);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
       FlowFuture<PP_OrderFlow> future = run(flower, PP_OrderFlow.class, new PP_OrderFlow());
       ExecutionException e = assertThrows(ExecutionException.class, () -> future.getFuture().get());
 
@@ -223,7 +225,7 @@ public class PersistenceProfileTest {
   void aStoreReturningAWrongVersionFailsTheSave() {
     for (Long version : Arrays.asList(null, 99L)) {
       WrongVersionStore store = new WrongVersionStore(version);
-      withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+      withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
         FlowFuture<PP_OrderFlow> future = run(flower, PP_OrderFlow.class, new PP_OrderFlow());
         ExecutionException e = assertThrows(ExecutionException.class, () -> future.getFuture().get());
         FlowPersistenceException persistence = FlowPersistenceException.find(e);
@@ -236,19 +238,43 @@ public class PersistenceProfileTest {
   }
 
   @Test
-  void invalidFlowAnnotationsFailTheFlowAndMarkItFailed() {
+  void invalidFlowAnnotationsFailInitialize() {
+    FlowerEngine flower = new Flower();
+    try {
+      FlowerPersistence.install(flower, new RecordingStore(0));
+      flower.registerFlow(PP_InvalidFlow.class);
+      IllegalStateException e = assertThrows(IllegalStateException.class, flower::initialize);
+      assertTrue(e.getMessage().contains("names no @State field"), e.getMessage());
+    } finally {
+      flower.shutdownScheduler();
+    }
+  }
+
+  /** The safety net when the startup validator didn't run: persistence wired by hand, without install(). */
+  @Test
+  void invalidFlowAnnotationsFailTheFlowAndMarkItFailed_withoutStartupValidation() {
     RecordingStore store = new RecordingStore(0);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    FlowerEngine flower = new Flower();
+    try {
+      flower.registerDependencyInjectionProfile(
+          PersistenceDependencies.class,
+          new PersistenceDependencies(store, FlowerPersistence.DEFAULT_CHECKPOINTS));
+      flower.registerEventProfile(PersistenceProfile.class, true);
+      flower.registerFlow(PP_InvalidFlow.class);
+      flower.initialize();
+
       FlowFuture<PP_InvalidFlow> future = run(flower, PP_InvalidFlow.class, new PP_InvalidFlow());
       ExecutionException e = assertThrows(ExecutionException.class, () -> future.getFuture().get());
       assertMarkedFailed(e, store, future, Checkpoint.BEFORE_FLOW, List.of(), 1);
-    });
+    } finally {
+      flower.shutdownScheduler();
+    }
   }
 
   @Test
   void anUnserializableValueFailsTheFlowAndMarksItFailed() {
     RecordingStore store = new RecordingStore(0);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
       FlowFuture<PP_BadValueFlow> future = run(flower, PP_BadValueFlow.class, new PP_BadValueFlow());
       ExecutionException e = assertThrows(ExecutionException.class, () -> future.getFuture().get());
       // Saved fine at BEFORE_FLOW (the field was null); the Step's value fails the next save, and the failure
@@ -260,7 +286,7 @@ public class PersistenceProfileTest {
   @Test
   void aBrokenCheckpointSerializerStillMarksTheFlowFailed() {
     RecordingStore store = new RecordingStore(0);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
       FlowFuture<PP_BrokenSerializerFlow> future =
           run(flower, PP_BrokenSerializerFlow.class, new PP_BrokenSerializerFlow());
       ExecutionException e = assertThrows(ExecutionException.class, () -> future.getFuture().get());
@@ -306,7 +332,7 @@ public class PersistenceProfileTest {
   @Test
   void savedStateRestoresIntoAFreshFlow() {
     RecordingStore store = new RecordingStore(0);
-    withFlower(store, PersistentFlower.DEFAULT_CHECKPOINTS, flower -> {
+    withFlower(store, FlowerPersistence.DEFAULT_CHECKPOINTS, flower -> {
       PP_OrderFlow flow = new PP_OrderFlow();
       flow.symbol = "ETH";
       join(run(flower, PP_OrderFlow.class, flow));

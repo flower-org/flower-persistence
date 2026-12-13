@@ -27,10 +27,11 @@ import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import org.junit.jupiter.api.Test;
 
-/** A Flow with Dependency Injection saved by PersistentFlower, restored, and resumed on a "restarted" engine. */
+/** A Flow with Dependency Injection saved by persistence, restored, and resumed on a "restarted" engine. */
 public class PersistenceDependencyInjectionTest {
-  static PersistentFlower engine(PersistenceProfileTest.RecordingStore store, String clientName) {
-    PersistentFlower flower = new PersistentFlower(new Flower(), store);
+  static Flower engine(PersistenceProfileTest.RecordingStore store, String clientName) {
+    Flower flower = new Flower();
+    FlowerPersistence.install(flower, store);
     flower.registerDependencyInjectionProfile(PDI_Deps.class, () -> new PDI_Client(clientName));
     flower.registerFlow(PDI_OrderFlow.class);
     flower.initialize();
@@ -40,7 +41,7 @@ public class PersistenceDependencyInjectionTest {
   @Test
   void injectedFieldsAreNotSaved_andAreInjectedAgainOnResume() throws Exception {
     PersistenceProfileTest.RecordingStore store = new PersistenceProfileTest.RecordingStore(0);
-    PersistentFlower first = engine(store, "live");
+    Flower first = engine(store, "live");
     FlowCheckpoint afterFirstStep;
     try {
       PDI_OrderFlow flow = new PDI_OrderFlow();
@@ -68,7 +69,7 @@ public class PersistenceDependencyInjectionTest {
     assertEquals("live", restored.firstSeen);
     assertNull(restored.client);
 
-    PersistentFlower restarted = engine(new PersistenceProfileTest.RecordingStore(0), "restarted");
+    Flower restarted = engine(new PersistenceProfileTest.RecordingStore(0), "restarted");
     try {
       PDI_OrderFlow resumed =
           restarted

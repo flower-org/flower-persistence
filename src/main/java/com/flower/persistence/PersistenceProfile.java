@@ -33,8 +33,8 @@ import java.util.function.Function;
 import javax.annotation.Nullable;
 
 /**
- * Saves {@link com.flower.persistence.anno.Persistent} Flows at their {@link Checkpoint}s. Registered by
- * {@link PersistentFlower} as a default EventProfile; it does nothing for Flows that aren't {@code @Persistent}.
+ * Saves {@link com.flower.persistence.anno.Persistent} Flows at their {@link Checkpoint}s. Registered by {@link
+ * FlowerPersistence#install} as a default EventProfile; it does nothing for Flows that aren't {@code @Persistent}.
  * The store and checkpoints are injected from the engine's {@link PersistenceDependencies} (Flower's Dependency
  * Injection), only from it: default DI profiles are disabled, so the application's can't collide with them.
  *

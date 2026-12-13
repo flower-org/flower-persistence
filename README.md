@@ -4,7 +4,8 @@ Flow state persistence for [Flower](https://github.com/flower-org/flower): saves
 `FlowStore` at their checkpoints.
 
 ```java
-FlowerEngine flower = new PersistentFlower(new Flower(), store);   // store: your FlowStore implementation
+Flower flower = new Flower();
+FlowerPersistence.install(flower, store);   // store: your FlowStore implementation
 flower.registerFlow(OrderFlow.class);
 flower.initialize();
 ```
@@ -27,10 +28,12 @@ Register DI profile instances before the Flows and EventProfiles that use them, 
 for registration, restoration and preset-value policies.
 
 The `com.flower.persistence` package: `@Persistent` / `@Persist` / `@PersistField` annotations, `Checkpoint`,
-`FlowCheckpoint`, state serializers and their default JSON implementations, `PersistentFlower` and
-`PersistenceProfile` (the saving EventProfile), `PersistenceDependencies` (its Dependency Injection profile: store
-and checkpoints), and the `FlowStore` SPI (implemented by the application; an in-memory one is in the
-tests). Resume and ownership aren't implemented yet.
+`FlowCheckpoint`, state serializers and their default JSON implementations, `FlowerPersistence` (installs
+persistence on an engine), `PersistenceProfile` (the saving EventProfile), `PersistenceDependencies` (its
+Dependency Injection profile: store and checkpoints), and the `FlowStore` SPI (implemented by the application;
+an in-memory one is in the tests). `FlowerPersistence.install` also validates the persistence annotations of
+every registered Flow and its EventProfiles in `initialize()`, before any Flow can run. Resume and ownership
+aren't implemented yet.
 
 Depends on `flower`; the `flower` core never references this module.
 

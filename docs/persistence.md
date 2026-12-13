@@ -1,11 +1,12 @@
 # Flower Persistence - Design
 
 Status: draft, partially implemented. Done: most [Flower](https://github.com/flower-org/flower) core hooks
-this module needs (see [Core hooks](#core-hooks); open: H13 for startup validation, H5-H7 for later phases);
-in this module the annotations, `Checkpoint`, `FlowCheckpoint`, the JSON serializers,
+this module needs (see [Core hooks](#core-hooks); open: H13 for the `@EventBus` check, H5-H7 for later
+phases); in this module the annotations, `Checkpoint`, `FlowCheckpoint`, the JSON serializers,
 `FlowPersistenceException`, the state codec (`PersistentStateMapping`), a minimal `FlowStore` SPI (an in-memory
-implementation is in the tests), and saving: `PersistenceProfile`, registered by `PersistentFlower`. Not yet: startup
-validation, resume, ownership, cluster. See also the
+implementation is in the tests), saving (`PersistenceProfile`), and startup validation (`PersistenceValidator`),
+both registered by `FlowerPersistence.install`. Not yet: the `@EventBus` check, the `MissingPersistenceProfile`
+option, resume, ownership, cluster. See also the
 "Persistence" section in Flower's [todo.txt](https://github.com/flower-org/flower/blob/master/docs/todo.txt).
 
 ## Goals
@@ -111,9 +112,10 @@ Notes:
 
 #### Which checkpoints are saved
 
-Any checkpoint can be saved; which ones are is set per `PersistentFlower` (its `checkpoints` argument). A save
+Any checkpoint can be saved; which ones are is set per engine (the `checkpoints` argument of
+`FlowerPersistence.install`). A save
 closer to the next side effect means less work repeated on resume, at the cost of one more write. Default
-(`PersistentFlower.DEFAULT_CHECKPOINTS`):
+(`FlowerPersistence.DEFAULT_CHECKPOINTS`):
 
 | `Checkpoint` | Saved | Why |
 |---|---|---|
@@ -247,46 +249,56 @@ That works whatever broke: a value, invalid annotations, or the checkpoint seria
 worked at earlier checkpoints. A failed Flow is final, like one saved at `FLOW_EXCEPTION`, and isn't resumed.
 If the store is down at that moment too, nothing is recorded, and the Flow's last checkpoint stays: that's a
 store failure, retried once the store is back (see "Attempt limit" in
-[Watching, eviction, and pick-up](#watching-eviction-and-pick-up)). Startup validation will catch invalid
-annotations earlier, but not values (e.g. an `Object` field holding something unserializable), so this runtime
+[Watching, eviction, and pick-up](#watching-eviction-and-pick-up)). Startup validation catches invalid
+annotations earlier (unless persistence is wired by hand, without `FlowerPersistence.install`), but not values (e.g. an `Object` field holding something unserializable), so this runtime
 path stays.
 
-### Entry point: `PersistentFlower`
+### Entry point: `FlowerPersistence.install`
 
-Persistence is added by wrapping the engine: `PersistentFlower implements FlowerEngine` wraps any
-`FlowerEngine` (e.g. `Flower`), delegating everything, and adds the persistence checks and behavior around
-it:
+Persistence is installed on an engine, not wrapped around it: there's no persistence-specific engine, no
+delegation, and no persistence-specific engine lifecycle. Flows are registered, initialized and run on the engine
+itself, as usual:
 
 ```java
-FlowerEngine flower = new PersistentFlower(new Flower(), store);                  // DEFAULT_CHECKPOINTS
-FlowerEngine flower = new PersistentFlower(new Flower(), store, EnumSet.allOf(Checkpoint.class));
+Flower flower = new Flower();
+FlowerPersistence persistence = FlowerPersistence.install(flower, store);   // DEFAULT_CHECKPOINTS
+// or: FlowerPersistence.install(flower, store, EnumSet.allOf(Checkpoint.class));
+flower.registerFlow(OrderFlow.class);
+flower.initialize();
 ```
 
-Persistence is built from core Flower features, which `PersistentFlower` registers on the wrapped engine on
-creation, with the engine's own API:
+The returned `FlowerPersistence` is a handle for persistence-specific operations: `dependencies()` (the store
+and checkpoints) now, resuming saved Flows later. Ordinary execution stays on the engine
+(`flower.getFlowExec(...)`).
+
+Persistence is built from core Flower features, which `install` registers on the engine with its own API:
 
 1. `PersistenceDependencies`, a [Dependency Injection](#dependency-injection-and-restored-state) profile
    (not a default one), providing `flowStore` (the `FlowStore`) and `checkpoints` (which `Checkpoint`s to
    save);
 2. `PersistenceProfile`, a default EventProfile (see [Saving](#saving-the-persistence-eventprofile)), which
-   `@Inject`s them.
+   `@Inject`s them;
+3. `PersistenceValidator`, a `FlowerConfigurationValidator`: the startup validation of the persistence
+   annotations.
 
-So wrap the engine before initializing it: an initialized engine rejects the DI profile, and its Flows would
-run without being saved. Apart from delegating, `PersistentFlower`'s own logic is only the startup validation
-of the persistence annotations.
+So install it before calling `initialize()`: an initialized engine rejects registrations (its configuration is
+frozen), and its Flows would run without being saved. Installing twice on one engine fails too. The
+registrations are separate calls, so install it before the engine is shared with whatever initializes it.
 
-All checks (planned, see below) run once, in a `FlowerConfigurationValidator` that `PersistentFlower`
-registers on the wrapped engine on creation. Flower runs it inside its own `initialize()`, after it has
-validated `@FlowType` and `@State`, and before the engine can run any Flow: if it fails, the engine stays
-unavailable, even to a caller holding the wrapped engine. It covers every registered Flow
-(`FlowerConfiguration.getFlowTypes()`, including Flows registered as dependencies, or before the engine was
-wrapped) and each Flow's effective EventProfiles (`FlowerConfiguration.getEventProfiles(flowType)`: defaults,
-minus `@DisableDefaultEventProfiles`, plus listed).
+All checks (see [Restrictions](#restrictions-on-persistent-flows)) run once, in that validator. They're
+independent, so one failing doesn't hide the others (only the codec's own annotation rules stop at a type's
+first violation), and all errors are reported together, sorted, in one `IllegalStateException`, with the
+exceptions behind them (e.g. a failing serializer constructor) attached as suppressed. Flower runs it inside its own `initialize()`,
+after it has validated `@FlowType` and `@State`, and before the engine can run any Flow: if it fails, the engine
+stays unavailable. It covers every registered Flow (`FlowerConfiguration.getFlowTypes()`, including Flows
+registered as dependencies, or before persistence was installed) and each Flow's effective EventProfiles
+(`FlowerConfiguration.getEventProfiles(flowType)`: defaults, minus `@DisableDefaultEventProfiles`, plus
+listed).
 
 The persistence EventProfile reaches the store through Dependency Injection: `@Inject(PersistenceDependencies.class)`
 fills its `@State(init = Init.INJECTED)` `flowStore` and `checkpoints` fields, read with `@In`. It also has
 `@DisableDefaultDependencyInjection(all = true)`, so the application's default DI profiles can't collide with
-its fields (e.g. one also providing a `flowStore`). DI profiles are per engine, so several `PersistentFlower`s
+its fields (e.g. one also providing a `flowStore`). DI profiles are per engine, so several engines with persistence
 can run in one JVM (e.g. cluster tests), each with its own store, without static globals. Flows may
 `@Inject(PersistenceDependencies.class)` too, e.g. to read the store. On resume, the layer creates the profile
 state itself (`newEventProfileState`, injected fields left null), restores its bookkeeping, and passes it with
@@ -299,9 +311,9 @@ profile states, wherever the profile was registered.
 ### Dependency Injection and restored state
 
 Flower's [Dependency Injection](https://github.com/flower-org/flower/blob/master/docs/dependency-injection.md)
-keeps application-managed dependencies separate from saved data. `PersistentFlower` delegates
-`registerDependencyInjectionProfile` and `setPresetInjectedFields` to its wrapped engine: register DI instances
-before registering the Flows and EventProfiles that use them, on every engine that may resume them.
+keeps application-managed dependencies separate from saved data. Register DI instances on the engine
+(`registerDependencyInjectionProfile`, and `setPresetInjectedFields` if needed) before registering the Flows
+and EventProfiles that use them, on every engine that may resume them.
 
 `@State(init = Init.INJECTED)` fields of Flows and EventProfiles can't be saved with `@Persist` or
 `@Persistent(persist)`. The standard state mapping doesn't write or clear them during restoration.
@@ -331,21 +343,24 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
   Flow, a superclass that isn't on its `@FlowType(extendz)` chain (e.g. a forgotten `extendz`); for an
   EventProfile, any superclass, since EventProfiles inherit no `@State`. Flower ignores such fields, so they
   would silently not be saved;
-- the other annotation rules below: on `@Persistent` Flow types, and `@Persistent` EventProfiles attached to
-  them;
+- the other annotation rules below (those of `PersistentStateMapping`): on `@Persistent` Flow types, and
+  `@Persistent` EventProfiles attached to any Flow;
+- non-abstract `@Persistent` Flows need a no-arg constructor (see [Annotations](#annotations)). EventProfiles
+  aren't checked: one registered with a state factory doesn't need it;
 - saved fields follow Flower's `@State` inheritance, not Java's: a Flow inherits `@State` fields only
   through `@FlowType(extendz = ...)`, and an EventProfile inherits none (Flower reads only its declared
   fields). On a `@Persistent` Flow, a `@State` name that shadows a parent's is an error, since records are
-  keyed by `@State` name;
+  keyed by `@State` name (the codec itself lets the child's win, as Flower does);
 - `abstract` Flow types (e.g. a base Flow registered through `extendz`) are never instantiated or run, so
   they skip the no-arg constructor and missing-persistence-EventProfile checks;
 - a `@Persistent` Flow without the persistence EventProfile attached (e.g. disabled with
-  `@DisableDefaultEventProfiles`) wouldn't be saved: `initialize()` fails by default. `PersistentFlower`'s
-  `MissingPersistenceProfile` option (`FAIL` by default, or `WARN`) turns it into a warning, e.g. for a library
-  Flow that can't be changed, which then runs without being saved;
-- no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart. Checking it needs
-  an engine hook (e.g. `FlowerConfiguration.usesEventBus(flowType)`): the engine already resolves this, including
-  Steps, Transit Functions, inherited Steps and Global Function calls, and the validator shouldn't repeat it;
+  `@DisableDefaultEventProfiles`) wouldn't be saved: `initialize()` fails. Planned: a
+  `MissingPersistenceProfile` option of `FlowerPersistence.install` (`FAIL` by default, or `WARN`) to turn it
+  into a warning, e.g. for a library Flow that can't be changed, which then runs without being saved;
+- no `@EventBus` parameters (not checked yet): `FlowEventBus` holds futures, which can't survive a restart.
+  Checking it needs an engine hook (e.g. `FlowerConfiguration.usesEventBus(flowType)`): the engine already
+  resolves this, including Steps, Transit Functions, inherited Steps and Global Function calls, and the
+  validator shouldn't repeat it;
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
 - `@State(init = Init.INJECTED)` fields (Flower's Dependency Injection) can't be saved, with `@Persist` or
@@ -500,7 +515,7 @@ persistence concepts (checkpoints, stores, ownership) stay in this module.
 | H9 | The decided Transition at checkpoints | done: `@TransitionInfo` at `AFTER_TRANSIT`, `AFTER_STEP_ITERATION` and `AFTER_STEP`; `Transition.stepName()`, `isTerminal()`, `delay()` |
 | H10 | Introspection for startup checks and resume | done: `FlowerEngine.getFlowTypes()`, `getEventProfiles(flowType)` |
 | H11 | Per-engine dependencies of EventProfiles | done: Dependency Injection (`registerDependencyInjectionProfile`, `@Inject`), used by `PersistenceProfile`; also `registerEventProfile(type, isDefault, stateFactory)`, `newEventProfileState(type)` |
-| H12 | Wrapping the engine | done: the `FlowerEngine` interface, wrapped by `PersistentFlower` |
+| H12 | Adding persistence to an engine | done: the `FlowerEngine` interface; persistence is installed on it with `FlowerPersistence.install` (no wrapper, thanks to H14) |
 | H13 | Whether a Flow type uses `@EventBus`, for the "no `@EventBus`" restriction (see [Restrictions](#restrictions-on-persistent-flows)) | needed, not done: e.g. `FlowerConfiguration.usesEventBus(flowType)` |
 | H14 | Startup validation before the engine can run Flows | done: `FlowerEngine.registerConfigurationValidator(FlowerConfigurationValidator)`, run inside `initialize()` with a read-only `FlowerConfiguration` |
 
@@ -695,9 +710,9 @@ wait for child Flows (validated in `initialize()`).
 
 ## Phases
 
-1. **Core hooks**: done (H4, H8-H12, H14), except H5 and H13 (`usesEventBus`, needed by startup validation).
+1. **Core hooks**: done (H4, H8-H12, H14), except H5 and H13 (`usesEventBus`, for the `@EventBus` check).
 2. **Persistence module, single executor**: done: state codec, minimal `FlowStore` SPI (in-memory in tests),
-   the persistence EventProfile. Next: startup validation, resume on restart, with tests that resume Flows
+   the persistence EventProfile, startup validation (except `@EventBus`). Next: resume on restart, with tests that resume Flows
    from each saved checkpoint and compare the outcome with an uninterrupted run. Then ownership and fencing.
    For resume, the layer sets the restored `PersistenceProfile` state's store version before passing it to
    `FlowResume` (DI then injects the store): the resumed Flow's next save is accepted.

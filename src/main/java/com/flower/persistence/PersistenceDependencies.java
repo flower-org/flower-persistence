@@ -9,9 +9,9 @@ import java.util.Set;
 
 /**
  * Dependency Injection profile of {@link PersistenceProfile}: the store, and which checkpoints to save. One per
- * engine, registered by {@link PersistentFlower} (not as a default), and injected into each Flow's profile state
- * with {@code @Inject}. Flows may {@code @Inject} it too, e.g. to read the {@link FlowStore}. Immutable, so
- * thread-safe; the store must be thread-safe too.
+ * engine, registered by {@link FlowerPersistence#install} (not as a default), and injected into each Flow's
+ * profile state with {@code @Inject}. Flows may {@code @Inject} it too, e.g. to read the {@link FlowStore}.
+ * Immutable, so thread-safe; the store must be thread-safe too.
  */
 @DependencyInjectionProfile
 public final class PersistenceDependencies {
