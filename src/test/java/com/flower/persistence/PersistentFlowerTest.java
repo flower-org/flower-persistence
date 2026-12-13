@@ -104,6 +104,28 @@ public class PersistentFlowerTest {
   }
 
   @Test
+  void configurationValidatorsKeepTheWrappedEngineUnavailable() {
+    Flower flower = new Flower();
+    PersistentFlower persistentFlower = new PersistentFlower(flower, new InMemoryFlowStore());
+    try {
+      persistentFlower.registerFlow(TestFlow.class);
+      persistentFlower.registerEventProfile(Profile.class);
+      persistentFlower.registerConfigurationValidator(
+          configuration -> {
+            assertEquals(Set.of(Profile.class, PersistenceProfile.class), configuration.getEventProfiles(TestFlow.class));
+            throw new IllegalStateException("rejected");
+          });
+
+      assertThrows(IllegalStateException.class, persistentFlower::initialize);
+      // A caller holding the wrapped engine can't run Flows either
+      assertThrows(IllegalStateException.class, () -> flower.getFlowExec(TestFlow.class));
+      assertThrows(IllegalStateException.class, () -> persistentFlower.getFlowExec(TestFlow.class));
+    } finally {
+      persistentFlower.shutdownScheduler();
+    }
+  }
+
+  @Test
   void delegatesUnattachedEventProfileStatesToTheWrappedEngine() {
     Flower flower = new Flower();
     PersistentFlower persistentFlower = new PersistentFlower(flower, new InMemoryFlowStore());

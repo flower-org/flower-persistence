@@ -275,11 +275,13 @@ So wrap the engine before initializing it: an initialized engine rejects the DI 
 run without being saved. Apart from delegating, `PersistentFlower`'s own logic is only the startup validation
 of the persistence annotations.
 
-All checks (planned, see below) run once, in `PersistentFlower.initialize()`, after the engine's: at
-startup, before any Flow runs, and after Flower has validated `@FlowType` and `@State`. They cover every
-registered Flow (`FlowerEngine.getFlowTypes()`, including Flows registered as dependencies, or before the
-engine was wrapped) and each Flow's effective EventProfiles (`FlowerEngine.getEventProfiles(flowType)`:
-defaults, minus `@DisableDefaultEventProfiles`, plus listed).
+All checks (planned, see below) run once, in a `FlowerConfigurationValidator` that `PersistentFlower`
+registers on the wrapped engine on creation. Flower runs it inside its own `initialize()`, after it has
+validated `@FlowType` and `@State`, and before the engine can run any Flow: if it fails, the engine stays
+unavailable, even to a caller holding the wrapped engine. It covers every registered Flow
+(`FlowerConfiguration.getFlowTypes()`, including Flows registered as dependencies, or before the engine was
+wrapped) and each Flow's effective EventProfiles (`FlowerConfiguration.getEventProfiles(flowType)`: defaults,
+minus `@DisableDefaultEventProfiles`, plus listed).
 
 The persistence EventProfile reaches the store through Dependency Injection: `@Inject(PersistenceDependencies.class)`
 fills its `@State(init = Init.INJECTED)` `flowStore` and `checkpoints` fields, read with `@In`. It also has
@@ -342,7 +344,7 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
   `MissingPersistenceProfile` option (`FAIL` by default, or `WARN`) turns it into a warning, e.g. for a library
   Flow that can't be changed, which then runs without being saved;
 - no `@EventBus` parameters: `FlowEventBus` holds futures, which can't survive a restart. Checking it needs
-  an engine hook (e.g. `FlowerEngine.usesEventBus(flowType)`): the engine already resolves this, including
+  an engine hook (e.g. `FlowerConfiguration.usesEventBus(flowType)`): the engine already resolves this, including
   Steps, Transit Functions, inherited Steps and Global Function calls, and the validator shouldn't repeat it;
 - the state must not hold futures or other live objects between Steps; this can't be fully validated, so
   it's the serializer's responsibility to fail on them;
@@ -358,7 +360,7 @@ Validated by the persistence layer at startup (see [Annotations](#annotations)):
 
 Persistence is configured with annotations of the persistence package (`com.flower.persistence`), placed
 next to Flower's own annotations. The engine doesn't know about them: the persistence layer reads them by
-reflection and validates them on its own, after `flower.initialize()`.
+reflection and validates them on its own, during `flower.initialize()`, with a `FlowerConfigurationValidator`.
 
 ```java
 @FlowType(firstStep = "PLACE_ORDER")
@@ -499,7 +501,8 @@ persistence concepts (checkpoints, stores, ownership) stay in this module.
 | H10 | Introspection for startup checks and resume | done: `FlowerEngine.getFlowTypes()`, `getEventProfiles(flowType)` |
 | H11 | Per-engine dependencies of EventProfiles | done: Dependency Injection (`registerDependencyInjectionProfile`, `@Inject`), used by `PersistenceProfile`; also `registerEventProfile(type, isDefault, stateFactory)`, `newEventProfileState(type)` |
 | H12 | Wrapping the engine | done: the `FlowerEngine` interface, wrapped by `PersistentFlower` |
-| H13 | Whether a Flow type uses `@EventBus`, for the "no `@EventBus`" restriction (see [Restrictions](#restrictions-on-persistent-flows)) | needed, not done: e.g. `FlowerEngine.usesEventBus(flowType)` |
+| H13 | Whether a Flow type uses `@EventBus`, for the "no `@EventBus`" restriction (see [Restrictions](#restrictions-on-persistent-flows)) | needed, not done: e.g. `FlowerConfiguration.usesEventBus(flowType)` |
+| H14 | Startup validation before the engine can run Flows | done: `FlowerEngine.registerConfigurationValidator(FlowerConfigurationValidator)`, run inside `initialize()` with a read-only `FlowerConfiguration` |
 
 ### Saving: the persistence EventProfile
 
@@ -692,7 +695,7 @@ wait for child Flows (validated in `initialize()`).
 
 ## Phases
 
-1. **Core hooks**: done (H4, H8-H12), except H5 and H13 (`usesEventBus`, needed by startup validation).
+1. **Core hooks**: done (H4, H8-H12, H14), except H5 and H13 (`usesEventBus`, needed by startup validation).
 2. **Persistence module, single executor**: done: state codec, minimal `FlowStore` SPI (in-memory in tests),
    the persistence EventProfile. Next: startup validation, resume on restart, with tests that resume Flows
    from each saved checkpoint and compare the outcome with an uninterrupted run. Then ownership and fencing.

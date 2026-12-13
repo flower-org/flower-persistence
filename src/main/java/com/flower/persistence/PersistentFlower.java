@@ -3,6 +3,7 @@ package com.flower.persistence;
 import com.flower.conf.EventExceptionHandler;
 import com.flower.conf.FlowExec;
 import com.flower.conf.FlowResumer;
+import com.flower.conf.FlowerConfigurationValidator;
 import com.flower.conf.FlowerEngine;
 import com.flower.conf.PresetInjectedFields;
 import com.flower.conf.UnattachedEventProfileStates;
@@ -24,14 +25,14 @@ import java.util.function.Supplier;
  *       com.flower.persistence.anno.Persistent} Flows at those checkpoints.
  * </ul>
  *
- * <p>Its own logic is only validating the persistence annotations, in {@link #initialize}. Planned (see
- * docs/persistence.md):
+ * <p>Its own logic is only validating the persistence annotations. Planned (see docs/persistence.md):
  *
  * <ul>
- *   <li>{@link #initialize}: after the engine's, validate every registered Flow ({@link #getFlowTypes}) and
- *       its effective EventProfiles ({@link #getEventProfiles}) once: the persistence annotations, stray
- *       {@code @Persist}, and {@code @Persistent} Flows the persistence EventProfile isn't attached to (fail,
- *       or only warn with a {@code MissingPersistenceProfile.WARN} option);
+ *   <li>a {@link com.flower.conf.FlowerConfigurationValidator}, registered on the wrapped engine on creation, so it
+ *       runs inside the engine's {@link #initialize}, before the engine can run Flows (even through a reference to
+ *       the wrapped engine): validate every registered Flow and its effective EventProfiles once: the persistence
+ *       annotations, stray {@code @Persist}, and {@code @Persistent} Flows the persistence EventProfile isn't
+ *       attached to (fail, or only warn with a {@code MissingPersistenceProfile.WARN} option);
  *   <li>resuming saved Flows.
  * </ul>
  */
@@ -65,8 +66,8 @@ public class PersistentFlower implements FlowerEngine {
    * @param engine the engine to add persistence to; not initialized yet
    * @param store where Flows are saved
    * @param checkpoints which checkpoints to save, any of them
-   * @throws IllegalStateException if {@code engine} is already initialized: the engine rejects DI profiles then,
-   *     and its Flows would run without being saved
+   * @throws IllegalStateException if {@code initialize()} has been called on {@code engine}: its configuration is
+   *     frozen then, and its Flows would run without being saved
    */
   public PersistentFlower(FlowerEngine engine, FlowStore store, Set<Checkpoint> checkpoints) {
     this.engine = Objects.requireNonNull(engine);
@@ -155,6 +156,11 @@ public class PersistentFlower implements FlowerEngine {
   @Override
   public <P> P newEventProfileState(Class<P> eventProfileContainer) {
     return engine.newEventProfileState(eventProfileContainer);
+  }
+
+  @Override
+  public void registerConfigurationValidator(FlowerConfigurationValidator validator) {
+    engine.registerConfigurationValidator(validator);
   }
 
   @Override
